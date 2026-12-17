@@ -923,6 +923,7 @@ const (
 )
 
 type Command struct {
+	AutomaticReply *AutomaticReply `json:"-"`
 	LocalSend      LocalSendRequest
 	DraftParts     []ChatDraftPart
 	ShareDownloads []ShareDownload `json:"-"`

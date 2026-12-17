@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -100,7 +101,9 @@ func (u *UI) drawChatSurface(canvas *gfx.Canvas, bounds ui.Rect, conversation do
 				Mins(chatHistoryMinHeight, composerMinimum).
 				Label(i18n.T("调整聊天记录和输入框高度"))
 			ui.Row().Grow(1).Basis(0).Children(func() {
-				if readOnlyReason != "" {
+				if u.panels.ai.managed[conversation.ID] {
+					u.drawAIManagedComposer(conversation)
+				} else if readOnlyReason != "" {
 					u.drawChatReadOnly(conversation, readOnlyReason)
 				} else {
 					u.drawComposer()
@@ -820,6 +823,11 @@ func (u *UI) drawComposer() {
 
 func (u *UI) drawComposerToolbar() {
 	ui.Row().FillWidth().Height(chatComposerToolHeight).PadX(8).Items(ui.Center).Gap(2).Children(func() {
+		if u.panels.ai.service != nil && u.panels.ai.state.Config.Enabled && slices.Contains(u.panels.ai.state.Config.PausedConversationIDs, u.selected) {
+			if ui.Button(i18n.T("恢复 AI 托管")).Small().Outline().Clicked() {
+				u.panels.ai.service.SubmitAI(domain.AICommand{Kind: "resume_conversation", ID: u.selected})
+			}
+		}
 		u.emojiButton = u.composerActionButton(u.ids.chatEmoji, u.iconSmile, i18n.T("插入表情"), "")
 		if u.emojiButton.Clicked() {
 			u.emojiOpen = !u.emojiOpen
@@ -992,6 +1000,9 @@ func (u *UI) openArchiveTarget(peerID string) {
 }
 
 func (u *UI) chatReadOnlyReason(conversation domain.Conversation) string {
+	if u.panels.ai.managed[conversation.ID] {
+		return i18n.T("AI 托管中")
+	}
 	if conversation.Kind == "direct" {
 		return i18n.T(u.state.DirectReadOnlyReason(u.state.Peer(conversation.PeerID)))
 	}
@@ -1108,7 +1119,7 @@ func (u *UI) onChatTextEvent(event app.TextEvent) (app.TextState, error) {
 		return app.TextState{Value: "", Selection: app.TextRange{}}, nil
 	}
 	editor := u.chatEditor
-	if u.chatDraftPending() {
+	if u.chatDraftPending() || u.panels.ai.managed[u.selected] {
 		return app.TextStateOf(editor), nil
 	}
 	if event.Kind == app.TextPaste && event.Text != "" || event.Kind == app.TextPasteNoText {

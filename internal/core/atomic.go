@@ -44,6 +44,7 @@ func (n *Node) durable(mutator func(*persisted) []pending) error {
 		e.Version = protocolVersion
 		n.data.Outbox[e.ID] = deliveries[i]
 	}
+	indexAutomationMessages(&n.data)
 	n.data.State.Revision++
 	network := n.data.State.Settings.Network
 	err := saveStore(n.db, &n.data)

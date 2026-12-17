@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"goim/internal/ai"
 	"goim/internal/buildinfo"
 	"goim/internal/bundle"
 	"goim/internal/core"
 	"goim/internal/desktop"
+	"goim/internal/domain"
 )
 
 func main() {
@@ -80,7 +82,15 @@ func run() error {
 		}
 	}
 	applySoftwareRendering(*softwareRendering, n.Snapshot().Settings.DisableHardwareAcceleration)
-	return desktop.Run(n, restart, reopen)
+	var aiService domain.AIService
+	assistant, aiErr := ai.New(ai.Options{DataDir: n.DataDir(), Backend: n, Secrets: newAISecrets(n.DataDir())})
+	if aiErr != nil {
+		log.Printf("AI 服务未启动：%v", aiErr)
+	} else {
+		aiService = assistant
+		defer assistant.Close()
+	}
+	return desktop.Run(n, restart, reopen, aiService)
 }
 
 func applySoftwareRendering(flagEnabled, disabledInSettings bool) {

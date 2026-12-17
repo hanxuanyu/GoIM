@@ -42,6 +42,7 @@ const (
 	panelSettingsTransfers
 	panelSettingsSecurity
 	panelSettingsShares
+	panelSettingsAI
 	panelSettingsCount
 )
 
@@ -72,9 +73,9 @@ var transferFilters = [...]transferFilter{
 var shareFilters = [...]shareFilter{panelSharesRemote, panelSharesMine}
 
 var (
-	panelSettingsLabels = [...]string{"常规", "快捷键", "关于", "个人资料", "通知", "通话", "网络", "文件传输", "安全", "文件共享"}
+	panelSettingsLabels = [...]string{"常规", "快捷键", "关于", "个人资料", "通知", "通话", "网络", "文件传输", "安全", "文件共享", "AI"}
 	panelSettingsOrder  = [...]panelSettingsTab{panelSettingsProfile, panelSettingsGeneral, panelSettingsNotifications,
-		panelSettingsVoice, panelSettingsNetwork, panelSettingsTransfers, panelSettingsShares, panelSettingsShortcuts, panelSettingsSecurity, panelSettingsAbout}
+		panelSettingsVoice, panelSettingsNetwork, panelSettingsTransfers, panelSettingsShares, panelSettingsAI, panelSettingsShortcuts, panelSettingsSecurity, panelSettingsAbout}
 )
 
 type panelIDs struct {
@@ -298,6 +299,7 @@ type Panels struct {
 	settingsTab    panelSettingsTab
 	settingsScroll [panelSettingsCount]float32
 	settingsExtra  panelSettingsExtra
+	ai             aiSettingsPanel
 	openUpdates    func(bool)
 	update         updateView
 	settingsWidth  float32
@@ -413,6 +415,7 @@ func (p *Panels) Init(tree *gfx.Tree, wake *app.Invalidator) {
 	p.ids.settingsFeature = settings
 	p.ids.settingsCategories = tree.Sub(settings, tree.Name("categories"))
 	p.settingsExtra.init(tree, settings)
+	p.ai.scope = tree.Sub(settings, tree.Name("ai"))
 
 	p.ids.settingsNotification = tree.ID(settings, "desktop-notifications")
 	p.ids.settingsSound = tree.ID(settings, "sound")
@@ -556,6 +559,7 @@ func (p *Panels) Draw(canvas *gfx.Canvas, theme ui.Theme, bounds ui.Rect, module
 		p.closeShareInteractions()
 		p.shareToast = shareToastState{}
 		p.settingsExtra.resetSecrets()
+		p.ai.closeModal()
 		p.localSend.closeModal()
 		p.print.resetInteractions()
 	}
@@ -577,6 +581,8 @@ func (p *Panels) Draw(canvas *gfx.Canvas, theme ui.Theme, bounds ui.Rect, module
 		// Viva paints popups outside this subtree after its clip has been restored.
 		ui.Stack().Fill().Clip().Children(func() {
 			switch module {
+			case sectionAI:
+				p.drawAIWorkspace(theme, state)
 			case panelModuleSettings:
 				settingsScroll = p.drawSettings(theme, colors.sidebar, state, submit)
 			case panelModuleTransfers:
@@ -624,6 +630,7 @@ func (p *Panels) dialog(spec ui.DialogSpec) ui.Box {
 // OnWake resolves local paths from the detached snapshot. Filesystem probes
 // run on the shared media worker; Draw only reads the cached result.
 func (p *Panels) OnWake(state domain.State) {
+	p.ai.observe(state)
 	p.localSend.observe(state.LocalSend)
 	p.observeLocalSendDirectory(state.Settings)
 	if state.LocalSend.Active && p.localSend.logoAtlases[0].Width == 0 {

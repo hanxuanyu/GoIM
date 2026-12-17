@@ -17,12 +17,16 @@ import (
 func (n *Node) execute(c domain.Command) error {
 	n.mu.Lock()
 	locked := n.data.State.Locked
+	managed := n.automationOwnsLocked(c.ConversationID)
 	n.mu.Unlock()
 	if locked && c.Kind != domain.UnlockApp && c.Kind != domain.UnlockAppSystem && c.Kind != domain.ReportError {
-		if c.Kind == domain.SendChatDraft || c.Kind == domain.SendText && c.OnResult != nil {
+		if c.Kind == domain.SendAutomaticReply || c.Kind == domain.SendChatDraft || c.Kind == domain.SendText && c.OnResult != nil {
 			return errors.New("应用已锁定，请解锁后发送消息。")
 		}
 		return nil
+	}
+	if managed && (c.Kind == domain.SendText || c.Kind == domain.SendChatDraft || c.Kind == domain.SendFiles) {
+		return errors.New("AI 托管中，请先恢复手动回复")
 	}
 	switch c.Kind {
 	case domain.LocalSendConfigure, domain.LocalSendRefresh, domain.LocalSendAddDevice, domain.LocalSendSend, domain.LocalSendAnswer:
@@ -89,6 +93,8 @@ func (n *Node) execute(c domain.Command) error {
 		return n.deleteMessage(c.ConversationID, c.MessageID)
 	case domain.RememberEmoji:
 		return n.rememberEmoji(c.Text)
+	case domain.SendAutomaticReply:
+		return n.sendAutomaticReply(c)
 	case domain.SendText:
 		return n.sendText(c.ConversationID, c.Text)
 	case domain.SendChatDraft:
@@ -524,6 +530,10 @@ func (n *Node) sendText(convID, text string) error {
 }
 
 func (n *Node) sendTextWithDraft(convID, text string, draft chatDraftStep) error {
+	return n.commitText(convID, text, draft, nil)
+}
+
+func (n *Node) commitText(convID, text string, draft chatDraftStep, automatic *domain.AutomaticReply) error {
 	text = strings.TrimSpace(text)
 	if text == "" && draft == nil {
 		return nil
@@ -534,6 +544,24 @@ func (n *Node) sendTextWithDraft(convID, text string, draft chatDraftStep) error
 	var denied error
 	err := n.durable(func(p *persisted) []pending {
 		s := &p.State
+		if automatic == nil && n.automationOwnsLocked(convID) {
+			denied = errors.New("AI 托管中，请先恢复手动回复")
+			return nil
+		}
+		if automatic != nil {
+			if automatic.Context != nil && automatic.Context.Err() != nil {
+				denied = automatic.Context.Err()
+				return nil
+			}
+			if p.AutomationReplies[automatic.RequestID] != "" {
+				return nil
+			}
+			view := automationContext(p, convID, automatic.TriggerID, 1)
+			if !view.Valid || view.Locked || view.ResetPending || n.dataResetPending {
+				denied = errors.New("自动回复已取消，会话或消息已变化")
+				return nil
+			}
+		}
 		conv := s.Conversation(convID)
 		if denied = draft.check(s, conv); denied != nil {
 			return nil
@@ -564,7 +592,15 @@ func (n *Node) sendTextWithDraft(convID, text string, draft chatDraftStep) error
 				m.Nickname = v.Name
 			}
 		}
+		savedDraft := s.Conversations[convIndex(s, convID)].Draft
 		addMessageState(s, m)
+		if automatic != nil {
+			s.Conversations[convIndex(s, convID)].Draft = savedDraft
+			if p.AutomationReplies == nil {
+				p.AutomationReplies = make(map[string]string)
+			}
+			p.AutomationReplies[automatic.RequestID] = m.ID
+		}
 		draft.advance(s, convID)
 		p.MessageTargets[m.ID] = targets
 		var deliveries []pending

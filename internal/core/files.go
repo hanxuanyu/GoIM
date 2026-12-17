@@ -257,6 +257,10 @@ func (n *Node) sendFileWithLink(convID, path string, shared bool, target string,
 		var targets []string
 		if !shared {
 			c := s.Conversation(convID)
+			if n.automationOwnsLocked(convID) {
+				denied = errors.New("AI 托管中，请先恢复手动回复")
+				return nil
+			}
 			if denied = draft.check(s, c); denied != nil {
 				return nil
 			}

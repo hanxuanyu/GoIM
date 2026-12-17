@@ -67,6 +67,9 @@ type Node struct {
 	dialing                  map[string]bool
 	commands                 chan domain.Command
 	updates                  chan struct{}
+	automationPolicy         *domain.AutomationMatcher
+	automationMu             sync.Mutex
+	automationSubscribers    map[chan struct{}]struct{}
 	wg                       sync.WaitGroup
 	workers                  sync.WaitGroup
 	closing                  bool
@@ -312,6 +315,7 @@ func newNode(opts Options, remoteEngine remotedesktop.Engine) (*Node, error) {
 		}
 	}
 	n.discardIdleReceivePartialsLocked()
+	indexAutomationMessages(&n.data)
 	if err = saveStore(n.db, &n.data); err != nil {
 		listener.Close()
 		cancel()
@@ -475,6 +479,7 @@ func (n *Node) change(fn func(*domain.State)) error {
 	return n.durable(func(p *persisted) []pending { fn(&p.State); return nil })
 }
 func (n *Node) signal() {
+	n.signalAutomation()
 	select {
 	case n.updates <- struct{}{}:
 	default:

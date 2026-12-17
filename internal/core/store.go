@@ -26,6 +26,9 @@ type ownershipOffer struct {
 	CreatedAt time.Time
 }
 type persisted struct {
+	AutomationNext          int                          `json:",omitempty"`
+	AutomationSequences     map[string]int               `json:",omitempty"`
+	AutomationReplies       map[string]string            `json:",omitempty"`
 	PartialCleanup          map[string]bool              // a missing journal identifies stores predating automatic cleanup
 	ReceiveScratch          map[string]receiveScratch    `json:",omitempty"`
 	ContactVisibility       map[string]contactVisibility `json:",omitempty"`

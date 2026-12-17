@@ -42,6 +42,10 @@ func (n *Node) sendNeiwangtongDirectory(conversationID, path, target string, dra
 	err = n.durable(func(p *persisted) []pending {
 		s := &p.State
 		c := s.Conversation(conversationID)
+		if n.automationOwnsLocked(conversationID) {
+			denied = errors.New("AI 托管中，请先恢复手动回复")
+			return nil
+		}
 		if denied = draft.check(s, c); denied != nil {
 			return nil
 		}

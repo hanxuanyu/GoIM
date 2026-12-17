@@ -194,6 +194,7 @@ type appIDs struct {
 	dialog gfx.Scope
 	menu   gfx.Scope
 
+	navAI         gfx.ID
 	navMessages   gfx.ID
 	navContacts   gfx.ID
 	navTransfers  gfx.ID
@@ -976,6 +977,7 @@ func (u *UI) watchUpdatesWith(wake func()) {
 
 func (u *UI) onWake() {
 	u.refresh()
+	u.presentAIApproval()
 	if !u.detachedWindow && !u.voiceWindow {
 		u.voiceAudio.sync(u.state.VoiceCall, u.state.Settings)
 	}
@@ -1267,6 +1269,7 @@ func (u *UI) initIDs() {
 	u.ids.navMessages = u.tree.ID(u.ids.nav, "messages")
 	u.ids.navContacts = u.tree.ID(u.ids.nav, "contacts")
 	u.ids.navTransfers = u.tree.ID(u.ids.nav, "transfers")
+	u.ids.navAI = u.tree.ID(u.ids.nav, "ai")
 	u.ids.navShares = u.tree.ID(u.ids.nav, "shares")
 	u.ids.navPrint = u.tree.ID(u.ids.nav, "print")
 	u.ids.navLocalSend = u.tree.ID(u.ids.nav, "localsend")
@@ -1536,7 +1539,7 @@ func (u *UI) paint(canvas *gfx.Canvas, size ui.Size) {
 }
 
 func (u *UI) isPanelSection() bool {
-	return u.section == sectionSettings || u.section == sectionTransfers ||
+	return u.section == sectionAI || u.section == sectionSettings || u.section == sectionTransfers ||
 		u.section == sectionShares || u.section == sectionPrint || u.section == sectionLocalSend
 }
 
@@ -1595,7 +1598,7 @@ func (u *UI) drawTitlebar(canvas *gfx.Canvas, bounds ui.Rect) {
 
 func restoreMainSection(section string) string {
 	switch section {
-	case sectionMessages, sectionContacts, sectionTransfers, sectionShares, sectionPrint, sectionLocalSend, sectionSettings:
+	case sectionAI, sectionMessages, sectionContacts, sectionTransfers, sectionShares, sectionPrint, sectionLocalSend, sectionSettings:
 		return section
 	default:
 		return sectionContacts
@@ -1620,7 +1623,7 @@ func (u *UI) toggleMainPinned() {
 func (u *UI) drawRail(canvas *gfx.Canvas, bounds ui.Rect) {
 	canvas.Fill(bounds, u.palette.rail)
 	var avatarSlot ui.Box
-	var messages, contacts, transfers, shares, printShare, localSend, lock, themeToggle, settings ui.Box
+	var assistant, messages, contacts, transfers, shares, printShare, localSend, lock, themeToggle, settings ui.Box
 	itemHeight, itemGap, railPadding, avatarSize, avatarGap := float32(58), float32(5), float32(14), float32(42), float32(10)
 	if bounds.Height < 660 {
 		itemHeight, itemGap, railPadding, avatarSize, avatarGap = 48, 2, 8, 36, 4
@@ -1662,6 +1665,13 @@ func (u *UI) drawRail(canvas *gfx.Canvas, bounds ui.Rect) {
 				}
 				localSend = u.railItemBadged(u.ids.navLocalSend, gfx.Icon{}, "LocalSend", u.section == sectionLocalSend, pendingLocalSend, i18n.T("待接收"), itemHeight)
 			}
+			if u.panels.ai.service != nil {
+				badge := ""
+				if len(u.panels.ai.approvals) > 0 {
+					badge = compactCount(len(u.panels.ai.approvals))
+				}
+				assistant = u.railItemBadged(u.ids.navAI, aiNavIcon, i18n.T("AI 助手"), u.section == sectionAI, badge, i18n.T("待确认操作"), itemHeight)
+			}
 			ui.Spacer()
 			lock = u.railItem(u.ids.navLock, u.iconLock, i18n.T("锁定应用"), false, itemHeight)
 			themeIcon, themeLabel := u.iconMoon, "切换到暗色外观"
@@ -1672,6 +1682,9 @@ func (u *UI) drawRail(canvas *gfx.Canvas, bounds ui.Rect) {
 			settings = u.railItem(u.ids.navSettings, u.iconSettings, i18n.T("设置"), u.section == sectionSettings, itemHeight)
 		})
 	})
+	if u.panels.ai.service != nil && assistant.Clicked() {
+		u.setSection(sectionAI)
+	}
 	if messages.Clicked() {
 		u.setSection(sectionMessages)
 	}
@@ -1721,6 +1734,9 @@ func (u *UI) railItemBadged(id gfx.ID, icon gfx.Icon, label string,
 		hover = background
 	}
 	visual := i18n.T(label)
+	if id == u.ids.navAI && i18n.Language() == i18n.English {
+		visual = "AI"
+	}
 	if label == "文件共享" && i18n.Language() == i18n.English {
 		visual = "Shares"
 	}

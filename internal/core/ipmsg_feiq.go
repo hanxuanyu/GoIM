@@ -33,6 +33,10 @@ func (n *Node) sendLegacyDirectory(conversationID, path, target string, draft ch
 	}
 	var denied error
 	err = n.durable(func(p *persisted) []pending {
+		if n.automationOwnsLocked(conversationID) {
+			denied = errors.New("AI 托管中，请先恢复手动回复")
+			return nil
+		}
 		s := &p.State
 		c := s.Conversation(conversationID)
 		if denied = draft.check(s, c); denied != nil {

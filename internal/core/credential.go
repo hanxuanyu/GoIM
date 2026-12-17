@@ -165,6 +165,8 @@ func (n *Node) deleteConversation(id string) error {
 		for _, m := range s.Messages {
 			if m.ConversationID != id {
 				messages = append(messages, m)
+			} else {
+				delete(p.AutomationSequences, m.ID)
 			}
 		}
 		clear(s.Messages[len(messages):])

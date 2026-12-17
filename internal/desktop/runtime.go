@@ -30,6 +30,7 @@ type desktopRuntime struct {
 	post                    func(func())
 	window                  *app.Window
 	mainCanvas              gfx.Canvas
+	aiConfigVersion         uint64
 	conversationWindows     map[string]*detachedConversationWindow
 	printWindows            map[string]*printWindowEntry
 	historyWindows          map[string]*historyWindowEntry
@@ -132,10 +133,13 @@ type detachedConversationWindow struct {
 
 // Run owns the native window and optional tray. The same lifecycle is exercised
 // by the vivahead runner without opening a real window or using the OS tray.
-func Run(backend domain.Backend, restartArguments []string, reopen <-chan struct{}) error {
+func Run(backend domain.Backend, restartArguments []string, reopen <-chan struct{}, assistants ...domain.AIService) error {
 	defer registerEmojiFallback()()
 	shell := newUIShell(backend, false)
 	defer shell.Close()
+	if len(assistants) > 0 {
+		shell.attachAI(assistants[0])
+	}
 	screenshotContext, stopCaptures := context.WithCancel(context.Background())
 	defer stopCaptures()
 	icon, statusIcon := windowIcon(), trayIcon()
@@ -170,12 +174,19 @@ func Run(backend domain.Backend, restartArguments []string, reopen <-chan struct
 		r.geometry = loadWindowGeometry(dataDir.DataDir())
 		shell.panels.diagnosticDataDir = dataDir.DataDir
 	}
+	updateKey := buildinfo.UpdatePublicKey
+	if len(assistants) > 0 {
+		updateKey = ""
+	} // AI builds must not install the standard distribution.
 	shell.updater = newUpdateController(
 		buildinfo.Current().Version,
-		buildinfo.UpdatePublicKey,
+		updateKey,
 		!shell.state.Settings.DisableAutoUpdateCheck,
 		shell.invalidator.Invalidate,
 	)
+	if len(assistants) > 0 {
+		shell.updater.view.problem = "AI 开发版使用独立更新渠道，当前不安装普通版更新"
+	}
 	shell.screenshotActive = r.screenshotRunning.Load
 	shell.restartArguments = restartArguments
 	defer shell.updater.stop()
@@ -399,7 +410,8 @@ func (r *desktopRuntime) observe() {
 	for _, printWindow := range r.printWindows {
 		printWindow.conceal(locked)
 	}
-	if s.Revision != r.windowRevision {
+	if s.Revision != r.windowRevision || r.aiConfigVersion != r.ui.panels.ai.state.ConfigVersion {
+		r.aiConfigVersion = r.ui.panels.ai.state.ConfigVersion
 		r.windowRevision = s.Revision
 		for _, entry := range r.historyWindows {
 			entry.view.wake.Invalidate()

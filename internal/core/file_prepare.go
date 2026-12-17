@@ -128,6 +128,10 @@ func (n *Node) sendPreparedFile(convID string, f domain.File, target string, dra
 		s := &p.State
 		f.SenderID = s.Self.ID
 		c := s.Conversation(convID)
+		if n.automationOwnsLocked(convID) {
+			denied = errors.New("AI 托管中，请先恢复手动回复")
+			return nil
+		}
 		if denied = draft.check(s, c); denied != nil {
 			return nil
 		}

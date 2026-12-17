@@ -17,6 +17,7 @@ require (
 
 require (
 	github.com/gen2brain/shm v0.1.0 // indirect
+	github.com/google/jsonschema-go v0.4.2
 	github.com/lxn/win v0.0.0-20210218163916-a377121e959e // indirect
 	github.com/pelletier/go-toml/v2 v2.4.3 // indirect
 )

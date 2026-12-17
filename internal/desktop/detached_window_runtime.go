@@ -41,6 +41,8 @@ func (r *desktopRuntime) openDetachedConversation(conversationID string) bool {
 	}
 
 	detached := newDetachedConversationView(r.backend, conversationID)
+	detached.panels.ai.service = r.ui.panels.ai.service
+	detached.panels.ai.observe(detached.state)
 	detached.forwardViewer = func(fileID string) { r.ui.openConversationMedia(fileID, conversationID) }
 	detached.presentHistory = r.requestHistoryWindow
 	detached.presentMemberChat = r.showPeerTarget

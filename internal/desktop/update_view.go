@@ -120,6 +120,10 @@ func (v updateView) status() string {
 }
 
 func (p *Panels) drawUpdateSettings(theme ui.Theme, state domain.State, submit func(domain.Command)) {
+	if p.ai.service != nil {
+		panelSection(i18n.T("软件更新"), i18n.T("AI 开发版使用独立更新渠道，当前不安装普通版更新"), func() {})
+		return
+	}
 	panelSection(i18n.T("软件更新"), "", func() {
 		p.settingsRow(theme, i18n.T("自动检查更新"), i18n.T("默认开启；启动及每 6 小时检查，失败后 30 分钟重试"), func() {
 			p.settingsControl(80, func() {

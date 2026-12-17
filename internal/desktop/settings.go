@@ -83,6 +83,8 @@ func (p *Panels) drawSettings(theme ui.Theme, sidebar ui.Color, state domain.Sta
 				scroll.Grow(1).FillWidth().Scrollbars().Children(func() {
 					ui.Column().FillWidth().PadSides(0, 8, 22, 0).Children(func() {
 						switch p.settingsTab {
+						case panelSettingsAI:
+							p.drawSettingsAI(contentTheme, state)
 						case panelSettingsGeneral:
 							p.drawSettingsGeneral(contentTheme, state, submit)
 						case panelSettingsShortcuts:
@@ -112,6 +114,9 @@ func (p *Panels) drawSettings(theme ui.Theme, sidebar ui.Color, state domain.Sta
 	})
 	if p.settingsTab == panelSettingsSecurity {
 		p.drawPasswordDialog(contentTheme, state, submit)
+	}
+	if p.settingsTab == panelSettingsAI {
+		p.drawAIDialogs(contentTheme, state)
 	}
 	p.drawInterfaceFontPicker(contentTheme, state, submit)
 	p.drawResetDataDialog(state, submit)
@@ -218,6 +223,8 @@ func (p *Panels) drawSettingsCategories(theme ui.Theme, sidebar ui.Color, state 
 func (p *Panels) drawSettingsHeader(theme ui.Theme) {
 	title, description := i18n.T(panelSettingsLabels[p.settingsTab]), i18n.T("管理外观、消息发送与窗口行为")
 	switch p.settingsTab {
+	case panelSettingsAI:
+		description = i18n.T("配置模型、自动回复范围和工具授权")
 	case panelSettingsShortcuts:
 		title, description = i18n.T("快捷键"), i18n.T("设置组合键，并检查应用内和系统快捷键冲突")
 	case panelSettingsAbout:
@@ -246,6 +253,8 @@ func (p *Panels) drawSettingsHeader(theme ui.Theme) {
 
 func (p *Panels) settingsFooterText() string {
 	switch p.settingsTab {
+	case panelSettingsAI:
+		return i18n.T("按分类保存配置。任务和工具确认位于侧边栏 AI 助手。")
 	case panelSettingsNetwork:
 		return i18n.T("互通设置修改后请点击保存")
 	case panelSettingsShortcuts:

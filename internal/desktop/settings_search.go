@@ -19,6 +19,7 @@ type settingSearchItem struct {
 // Keys are also the labels used by the destination controls. Add aliases for
 // terms users type that differ from the displayed setting name.
 var searchableSettings = []settingSearchItem{
+	{panelSettingsAI, "启用 AI 自动回复", "AI 模型 MCP 工具 自动回复 OpenAI assistant tools"},
 	{panelSettingsProfile, "编辑资料", "昵称 头像 签名 nickname avatar profile"},
 	{panelSettingsProfile, "隐藏离线联系人", "offline"},
 	{panelSettingsProfile, "按部门自动分组", "部门 组织架构 联系人 分组 department group auto"},
@@ -136,6 +137,7 @@ func (p *Panels) selectSettingsTab(tab panelSettingsTab) {
 		p.resetShortcuts = false
 		p.localError = ""
 		p.settingsExtra.resetSecrets()
+		p.ai.closeModal()
 	}
 	p.settingsTab = tab
 	if tab == panelSettingsSecurity && p.refreshSystemUnlock != nil {

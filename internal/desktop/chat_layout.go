@@ -18,7 +18,7 @@ const (
 	chatEditorMinHeight      = float32(64)
 	chatComposerMinHeight    = chatComposerToolHeight + chatEditorMinHeight + chatComposerFooterHeight
 	chatComposerDefaultMax   = float32(260)
-	chatReadOnlyMinHeight    = float32(104)
+	chatReadOnlyMinHeight    = float32(176)
 	chatSplitterExtent       = float32(8)
 	chatFilesMinWidth        = float32(260)
 	chatFilesMaxWidth        = float32(420)
