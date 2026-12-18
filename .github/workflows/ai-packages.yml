@@ -32,7 +32,6 @@ jobs:
       matrix:
         include:
           - {runner: ubuntu-24.04, os: windows, arch: amd64}
-          - {runner: macos-15, os: darwin, arch: arm64}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: {persist-credentials: false}
@@ -59,7 +58,6 @@ jobs:
       matrix:
         include:
           - {runner: windows-2025, os: windows, arch: amd64, goarch: x64}
-          - {runner: macos-15, os: darwin, arch: arm64, goarch: arm64}
     runs-on: ${{ matrix.runner }}
     defaults:
       run:
