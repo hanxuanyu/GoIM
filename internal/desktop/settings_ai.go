@@ -23,6 +23,7 @@ type aiApprovalView struct {
 type aiContactChoice struct {
 	id, title string
 	selected  bool
+	group     bool
 }
 type aiToolChoice struct {
 	name, description string
@@ -240,7 +241,10 @@ func (a *aiSettingsPanel) observe(state domain.State) {
 	}
 	clear(a.managed)
 	for _, c := range state.Conversations {
-		if c.Kind == "direct" && !c.Hidden && state.DirectReadOnlyReason(state.Peer(c.PeerID)) == "" && matcher.Matches(c.ID, c.PeerID, c.Title) {
+		group := state.Group(c.GroupID)
+		available := c.Kind == "direct" && state.DirectReadOnlyReason(state.Peer(c.PeerID)) == "" ||
+			c.Kind == "group" && group.ID != "" && !group.Left && !group.Dissolved && slices.Contains(group.Members, state.Self.ID) && len(group.Members) > 1
+		if available && !c.Hidden && matcher.Matches(c.ID, c.PeerID, c.Title) {
 			a.managed[c.ID] = true
 		}
 	}
@@ -366,13 +370,13 @@ var aiScopeModes = []string{"contacts", "title", "either", "both"}
 func aiScopeLabel(v string) string {
 	switch v {
 	case "contacts":
-		return i18n.T("仅选中联系人")
+		return i18n.T("仅选中联系人或群聊")
 	case "title":
 		return i18n.T("仅匹配标题正则")
 	case "both":
-		return i18n.T("联系人且匹配标题")
+		return i18n.T("选中范围且匹配标题")
 	default:
-		return i18n.T("联系人或匹配标题")
+		return i18n.T("选中范围或匹配标题")
 	}
 }
 
@@ -396,12 +400,12 @@ func aiTriggerLabel(v string) string {
 func (p *Panels) drawAIReplySettings(theme ui.Theme, state domain.State) {
 	a := &p.ai
 	panelSection(i18n.T("AI 托管"), i18n.T("托管会话会停用手动输入。聊天窗口可随时恢复手动回复，原有草稿会保留。"), func() {
-		p.settingsRow(theme, i18n.T("启用 AI 自动回复"), i18n.T("仅处理保存之后收到的私聊文字，不回放历史消息。"), func() { ui.Switch(&a.draft.Enabled, "").Hit(p.aiID("enabled"), i18n.T("启用 AI 自动回复")) })
+		p.settingsRow(theme, i18n.T("启用 AI 自动回复"), i18n.T("仅处理保存之后收到的私聊和群聊文字，不回放历史消息。"), func() { ui.Switch(&a.draft.Enabled, "").Hit(p.aiID("enabled"), i18n.T("启用 AI 自动回复")) })
 	})
 	panelSectionGap()
-	panelSection(i18n.T("监听范围"), i18n.T("联系人白名单与聊天标题正则可以单独使用，也可以组合筛选。"), func() {
-		p.settingsRow(theme, i18n.T("联系人白名单"), fmt.Sprintf(i18n.T("已选择 %d 个联系人"), len(a.draft.PeerIDs)+len(a.draft.ConversationIDs)), func() {
-			if namedButton(p.aiID("choose-contacts"), i18n.T("选择联系人")).Outline().Clicked() {
+	panelSection(i18n.T("监听范围"), i18n.T("联系人和群聊白名单与聊天标题正则可以单独使用，也可以组合筛选。"), func() {
+		p.settingsRow(theme, i18n.T("联系人和群聊白名单"), fmt.Sprintf(i18n.T("已选择 %d 个联系人或群聊"), len(a.draft.PeerIDs)+len(a.draft.ConversationIDs)), func() {
+			if namedButton(p.aiID("choose-contacts"), i18n.T("选择联系人或群聊")).Outline().Clicked() {
 				ui.After(func() { p.openAIContacts(state) })
 			}
 		})
@@ -410,6 +414,9 @@ func (p *Panels) drawAIReplySettings(theme ui.Theme, state domain.State) {
 	})
 	panelSectionGap()
 	panelSection(i18n.T("消息触发规则"), i18n.T("只在监听范围内匹配消息。可以配置多个词，按任一或全部规则触发。"), func() {
+		p.settingsRow(theme, i18n.T("私聊无需触发词"), i18n.T("开启后，符合监听范围的私聊文字均可触发；群聊继续使用下方规则。"), func() {
+			ui.Switch(&a.draft.DirectWithoutTrigger, "").Hit(p.aiID("direct-without-trigger"), i18n.T("私聊无需触发词"))
+		})
 		p.settingsRow(theme, i18n.T("触发方式"), "", func() {
 			ui.Select(&a.triggerMode, aiTriggerModes, aiTriggerLabel).Width(240).Label(i18n.T("触发方式"))
 		})
@@ -430,6 +437,7 @@ func (p *Panels) saveAIReply() {
 	a := &p.ai
 	cfg := a.state.Config
 	cfg.Enabled = a.draft.Enabled
+	cfg.DirectWithoutTrigger = a.draft.DirectWithoutTrigger
 	cfg.PeerIDs = slices.Clone(a.draft.PeerIDs)
 	cfg.ConversationIDs = slices.Clone(a.draft.ConversationIDs)
 	cfg.TitlePattern = strings.TrimSpace(a.titlePattern.Text())
@@ -449,6 +457,10 @@ func (p *Panels) saveAIReply() {
 	}
 	if _, err := domain.CompileAITrigger(cfg.Trigger, ""); err != nil {
 		a.error = err.Error()
+		return
+	}
+	if cfg.DirectWithoutTrigger && cfg.Trigger.Mode == "all" {
+		a.error = i18n.T("私聊无需触发词时，请为群聊设置触发规则")
 		return
 	}
 	p.submitAIConfig(cfg, "", "", false, false)

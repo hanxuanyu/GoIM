@@ -77,6 +77,9 @@ func ValidateConfig(c domain.AIConfig) error {
 	if _, err := domain.CompileAITrigger(c.Trigger, c.Prefix); err != nil {
 		return err
 	}
+	if c.DirectWithoutTrigger && (c.Trigger.Mode == "all" || c.Trigger.Mode == "" && c.Prefix == "") {
+		return errors.New("私聊无需触发词时，请为群聊设置触发规则")
+	}
 	if len(c.PeerIDs) > 1000 || len(c.PausedConversationIDs) > 1000 {
 		return errors.New("联系人或手动接管列表过长")
 	}

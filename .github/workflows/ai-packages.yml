@@ -1,4 +1,4 @@
-name: AI branch full desktop packages
+name: AI preview Windows package
 on:
   push:
     branches: [codex/package-ai-main-20261218]
@@ -249,7 +249,7 @@ jobs:
         run: go test ./internal/selfupdate -run '^TestNativeUpgrade$' -count=1 -timeout=180s
       - name: Native release package
         env:
-          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_VERSION: 0.3.1-ai-preview.1
           # Preview builds are isolated from the stable update channel.
           GOIM_UPDATE_PUBLIC_KEY: ''
           # Linux desktop releases use Viva's pure-Go path. A cgo build binds
@@ -265,7 +265,7 @@ jobs:
       - name: Verify the packaged Linux screenshot helper
         if: runner.os == 'Linux'
         env:
-          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_VERSION: 0.3.1-ai-preview.1
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
           helper="dist/GoIM_${PACKAGE_VERSION#v}_linux_${PACKAGE_ARCH}/lib/goim/shotlet/shotlet-capture"
@@ -279,20 +279,20 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_VERSION: 0.3.1-ai-preview.1
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: ./packaging/windows/verify.ps1 -Version $env:PACKAGE_VERSION.TrimStart('v') -Architecture $env:PACKAGE_ARCH -SkipMSI
       - name: Linux DEB or macOS DMG
         if: runner.os != 'Windows'
         env:
-          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_VERSION: 0.3.1-ai-preview.1
           PACKAGE_OS: ${{ matrix.os }}
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: bash packaging/unix.sh "${PACKAGE_VERSION#v}" "$PACKAGE_OS" "$PACKAGE_ARCH"
       - name: Verify packaged macOS startup
         if: runner.os == 'macOS'
         env:
-          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_VERSION: 0.3.1-ai-preview.1
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
           sw_vers
@@ -302,7 +302,7 @@ jobs:
       - name: Linux offline file dialog and corresponding sources
         if: runner.os == 'Linux'
         env:
-          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_VERSION: 0.3.1-ai-preview.1
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
           name="GoIM_${PACKAGE_VERSION#v}_linux_$PACKAGE_ARCH"

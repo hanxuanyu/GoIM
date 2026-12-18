@@ -92,11 +92,11 @@ func build() error {
 	}
 	if remoteBundle != nil {
 		defer remoteBundle.root.Close()
-		if remoteDesktopPreviewVersion(*version) && strings.TrimSpace(os.Getenv("GOIM_UPDATE_PUBLIC_KEY")) != "" {
-			return fmt.Errorf("unset GOIM_UPDATE_PUBLIC_KEY when building a remote desktop preview")
+		if (remoteDesktopPreviewVersion(*version) || aiPreviewVersion(*version)) && strings.TrimSpace(os.Getenv("GOIM_UPDATE_PUBLIC_KEY")) != "" {
+			return fmt.Errorf("unset GOIM_UPDATE_PUBLIC_KEY when building a preview")
 		}
-	} else if remoteDesktopPreviewVersion(*version) {
-		return fmt.Errorf("remote desktop preview requires a verified helper bundle")
+	} else if remoteDesktopPreviewVersion(*version) || aiPreviewVersion(*version) {
+		return fmt.Errorf("preview requires a verified remote desktop helper bundle")
 	}
 	sourceCommit := strings.TrimSpace(*commit)
 	if sourceCommit == "" {

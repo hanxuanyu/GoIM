@@ -29,6 +29,17 @@ func TestRemoteDesktopPreviewVersion(t *testing.T) {
 	}
 }
 
+func TestAIPreviewVersion(t *testing.T) {
+	for _, version := range []string{"0.3.1", "0.3.1-rd-preview.1", "0.3.1-ai-preview.0", "0.3.1-ai-preview.01", "0.3.1-ai-preview.65536", "0.3.1-ai-preview.1.2"} {
+		if aiPreviewVersion(version) {
+			t.Fatalf("accepted invalid AI preview %q", version)
+		}
+	}
+	if !aiPreviewVersion("0.3.1-ai-preview.1") {
+		t.Fatal("AI preview version rejected")
+	}
+}
+
 func TestRemoteDesktopManifestPins(t *testing.T) {
 	base := fixtureRemoteDesktopManifest()
 	for _, test := range []struct {

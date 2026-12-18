@@ -55,8 +55,8 @@ func openRemoteDesktopBundle(dir, manifestSHA, version string) (*remoteDesktopBu
 	if dir == "" || !exactHex(manifestSHA, sha256.Size*2) {
 		return nil, errors.New("remote desktop requires --remote-desktop-bundle and a pinned --remote-desktop-manifest-sha256")
 	}
-	if !remoteDesktopStableVersion(version) && !remoteDesktopPreviewVersion(version) {
-		return nil, errors.New("remote desktop requires a stable version or an rd-preview version")
+	if !remoteDesktopStableVersion(version) && !remoteDesktopPreviewVersion(version) && !aiPreviewVersion(version) {
+		return nil, errors.New("remote desktop requires a stable, rd-preview or ai-preview version")
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -67,11 +67,16 @@ func openRemoteDesktopBundle(dir, manifestSHA, version string) (*remoteDesktopBu
 		root.Close()
 		return nil, fmt.Errorf("read remote desktop bundle: %w", err)
 	}
-	if remoteDesktopStableVersion(version) && bundle.manifest.SourceArchive == "" {
+	if (remoteDesktopStableVersion(version) || aiPreviewVersion(version)) && bundle.manifest.SourceArchive == "" {
 		root.Close()
 		return nil, errors.New("stable remote desktop packages require an offline source archive")
 	}
 	return bundle, nil
+}
+
+func aiPreviewVersion(version string) bool {
+	base, suffix, ok := strings.Cut(version, "-ai-preview.")
+	return ok && remoteDesktopStableVersion(base) && decimalVersionField(suffix, false)
 }
 
 func remoteDesktopPreviewVersion(version string) bool {
@@ -329,7 +334,9 @@ func (bundle *remoteDesktopBundle) recordProvenance(staging string, info map[str
 	if err := errors.Join(writeErr, notices.Close()); err != nil {
 		return err
 	}
-	if info["version"] == "" || remoteDesktopPreviewVersion(info["version"]) {
+	if aiPreviewVersion(info["version"]) {
+		info["edition"] = "ai-preview"
+	} else if info["version"] == "" || remoteDesktopPreviewVersion(info["version"]) {
 		info["edition"] = "remote-desktop-validation"
 	}
 	info["remote_desktop_protocol"] = strconv.Itoa(bundle.manifest.Protocol)

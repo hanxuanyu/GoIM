@@ -98,7 +98,21 @@ func automationContext(p *persisted, conversationID, triggerID string, limit int
 	peer := s.Peer(c.PeerID)
 	v := domain.AutomationContext{SelfID: s.Self.ID, ConversationID: c.ID, Title: c.Title,
 		Kind: c.Kind, PeerID: c.PeerID, Locked: s.Locked, Trusted: peer.Transport == domain.TransportGoIM}
-	if c.ID == "" || c.Hidden || c.Kind != "direct" || peer.ID == "" || peer.ContactDeleted || p.ContactVisibility[peer.ID] == contactDeleted || s.DirectReadOnlyReason(peer) != "" {
+	if c.ID == "" || c.Hidden {
+		return v
+	}
+	switch c.Kind {
+	case "direct":
+		if peer.ID == "" || peer.ContactDeleted || p.ContactVisibility[peer.ID] == contactDeleted || s.DirectReadOnlyReason(peer) != "" {
+			return v
+		}
+	case "group":
+		group := s.Group(c.GroupID)
+		if group.ID == "" || group.Left || group.Dissolved || !slices.Contains(group.Members, s.Self.ID) || len(group.Members) < 2 {
+			return v
+		}
+		v.Trusted = false
+	default:
 		return v
 	}
 	ids := automaticIDs(p)
@@ -169,7 +183,7 @@ func (n *Node) SetAutomationPolicy(policy domain.AutomationPolicy) error {
 
 func (n *Node) automationOwnsLocked(id string) bool {
 	c := n.data.State.Conversation(id)
-	if c.ID == "" || c.Hidden || c.Kind != "direct" {
+	if c.ID == "" || c.Hidden || (c.Kind != "direct" && c.Kind != "group") {
 		return false
 	}
 	return n.automationPolicy.Matches(c.ID, c.PeerID, c.Title)

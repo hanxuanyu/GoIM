@@ -384,11 +384,11 @@ func (s *Service) observe() {
 				if m.SenderID == batch.SelfID || m.Automated || m.Deleted || m.Recalled || m.Kind != "text" || strings.TrimSpace(m.Text) == "" {
 					continue
 				}
-				if !trigger.Matches(m.Text) {
-					continue
-				}
 				view := s.backend.AutomationContext(m.ConversationID, m.ID, cfg.ContextMessages)
 				if !view.Valid || !policy.Matches(view.ConversationID, view.PeerID, view.Title) {
+					continue
+				}
+				if !(cfg.DirectWithoutTrigger && view.Kind == "direct") && !trigger.Matches(m.Text) {
 					continue
 				}
 				s.pending[m.ConversationID] = m
@@ -578,11 +578,14 @@ func (s *Service) taskStatus(j *job, status string, tool bool) bool {
 }
 
 func (s *Service) approve(j *job, t availableTool, call toolCall, sequence int) (err error) {
+	automatic := false
 	defer func() {
 		status := "allowed"
 		content := "已允许工具操作"
 		if err != nil {
 			status, content = "denied", err.Error()
+		} else if automatic {
+			content = "根据工具配置自动允许"
 		}
 		s.trace(j, domain.AITaskEvent{Kind: "approval", Status: status, Server: t.server.config.Name, Tool: t.name, CallID: call.ID, Content: content})
 	}()
@@ -590,10 +593,8 @@ func (s *Service) approve(j *job, t availableTool, call toolCall, sequence int) 
 		return context.Canceled
 	}
 	if t.auto {
-		// Compatibility identities do not grant unattended tool authority.
-		if s.backend.AutomationContext(j.conversation, j.trigger, 1).Trusted {
-			return nil
-		}
+		automatic = true
+		return nil
 	}
 	answer := make(chan bool, 1)
 	s.mu.Lock()
@@ -637,15 +638,18 @@ func (s *Service) run(j *job, cfg domain.AIConfig, view domain.AutomationContext
 	var history []modelMessage
 	for i := len(view.Messages) - 1; i >= 0; i-- {
 		m := view.Messages[i]
-		if len(m.Text) > remaining {
-			break
-		}
-		remaining -= len(m.Text)
 		role := "user"
+		content := m.Text
 		if m.SenderID == view.SelfID {
 			role = "assistant"
+		} else if view.Kind == "group" {
+			content = "[" + m.SenderID + "] " + content
 		}
-		history = append(history, modelMessage{Role: role, Content: m.Text})
+		if len(content) > remaining {
+			break
+		}
+		remaining -= len(content)
+		history = append(history, modelMessage{Role: role, Content: content})
 	}
 	if len(history) == 0 {
 		return errors.New("消息超出 AI 上下文限制")

@@ -16,6 +16,7 @@ type AIConfig struct {
 	PeerIDs, PausedConversationIDs []string
 	TitlePattern, ScopeMode        string
 	Trigger                        AITrigger
+	DirectWithoutTrigger           bool
 	Enabled                        bool
 	Endpoint                       string
 	Model                          string
