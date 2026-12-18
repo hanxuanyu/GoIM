@@ -101,6 +101,8 @@ func (p *Panels) aiDialogError(theme ui.Theme) {
 }
 func (p *Panels) drawAIDialogs(theme ui.Theme, state domain.State) {
 	switch p.ai.modal {
+	case "task-detail":
+		p.drawAITaskDetailDialog(theme)
 	case "provider":
 		p.drawAIProviderDialog(theme)
 	case "contacts":
@@ -145,6 +147,9 @@ func (p *Panels) drawAIProviderDialog(theme ui.Theme) {
 				}
 				p.aiDialogField("provider-name", "显示名称", &a.name, "")
 				p.aiDialogField("endpoint", "模型服务地址", &a.endpoint, "https://api.example.com/v1")
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.endpoint.Text())), "http://") {
+					ui.Paragraph(i18n.T("HTTP 会明文传输 API Key 与消息内容。仅在可信网络使用。"), 2).Color(theme.Danger)
+				}
 				p.aiDialogField("key", "模型 API Key", &a.key, i18n.T("留空保留已保存的凭据"))
 				p.aiDialogField("key-env", "凭据环境变量", &a.keyEnv, "OPENAI_API_KEY")
 				ui.Checkbox(&a.clearKey, i18n.T("清除凭据"))

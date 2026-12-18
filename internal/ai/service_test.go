@@ -499,11 +499,24 @@ func TestConfigurationValidation(t *testing.T) {
 	if err := ValidateConfig(c); err != nil {
 		t.Fatal(err)
 	}
-	for _, address := range []string{"http://192.0.2.1", "https://name:password@example.invalid", "file:///tmp/ai", "https://example.invalid?token=x", "https://example.invalid#part"} {
+	for _, address := range []string{"https://name:password@example.invalid", "file:///tmp/ai", "https://example.invalid?token=x", "https://example.invalid#part"} {
 		c.Endpoint = address
 		if ValidateConfig(c) == nil {
 			t.Fatal("unsafe address accepted", address)
 		}
+	}
+	c = domain.DefaultAIConfig()
+	c.Endpoint = "http://192.0.2.1/v1"
+	if err := ValidateConfig(c); err != nil {
+		t.Fatalf("remote HTTP model provider should be accepted: %v", err)
+	}
+	c.Providers = []domain.AIProvider{{ID: "remote", Name: "Remote HTTP", Endpoint: "http://192.0.2.1/v1"}}
+	c.DefaultProviderID = "remote"
+	if err := ValidateConfig(c); err != nil {
+		t.Fatalf("remote HTTP provider entry should be accepted: %v", err)
+	}
+	if validateURL("http://mcp.example.invalid/mcp") == nil {
+		t.Fatal("remote HTTP MCP endpoint should retain its transport restriction")
 	}
 	c = domain.DefaultAIConfig()
 	c.Enabled = true
@@ -540,12 +553,16 @@ func TestMCPToolLimitStopsBeforeSecondExecution(t *testing.T) {
 	var toolCalls atomic.Int32
 	lab := newToolLab(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Always ask again, including after receiving a tool result.
+		// Summarize when the execution budget is exhausted.
 		var request modelRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 		}
 		toolCalls.Add(1)
+		if request.ToolChoice == "none" {
+			modelReply(w, "已根据已有结果总结", nil)
+			return
+		}
 		call := toolCall{ID: unique(), Type: "function"}
 		call.Function.Name, call.Function.Arguments = request.Tools[0].Function.Name, `{"count":2}`
 		modelReply(w, "", []toolCall{call})
@@ -556,12 +573,12 @@ func TestMCPToolLimitStopsBeforeSecondExecution(t *testing.T) {
 	p.config.Servers = []domain.AIMCPServer{{Name: "analysis", URL: lab.server.URL + "/mcp", AllowedTools: []string{lab.toolName}, AutoApprove: []string{lab.toolName}}}
 	p.configure(t)
 	command(t, p.sender, domain.Command{Kind: domain.SendText, ConversationID: p.conversation, Text: unique()})
-	await(t, "tool limit failure", func() bool {
+	await(t, "tool limit summary", func() bool {
 		s := p.service.AISnapshot()
-		return len(s.Tasks) == 1 && s.Tasks[0].Status == "failed" && !s.Busy
+		return len(s.Tasks) == 1 && s.Tasks[0].Status == "submitted" && !s.Busy
 	})
-	if toolCalls.Load() != 2 || lab.toolCalls.Load() != 1 || len(p.receiver.Snapshot().Messages) != 1 {
-		t.Fatal("tool limit executed excess operation or sent partial response")
+	if toolCalls.Load() != 2 || lab.toolCalls.Load() != 1 || len(p.receiver.Snapshot().Messages) != 2 {
+		t.Fatal("tool limit executed excess operation or failed to summarize")
 	}
 }
 

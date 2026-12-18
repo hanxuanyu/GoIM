@@ -1,0 +1,335 @@
+name: AI branch full desktop packages
+on:
+  push:
+    branches: [codex/package-ai-main-20261218]
+permissions:
+  contents: read
+env:
+  GOWORK: 'off'
+concurrency:
+  group: ai-packages-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify-helper:
+    name: Verify pinned remote desktop component
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - name: Check the independently versioned helper pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/remote-helper.py verify-lock
+          python3 scripts/remote-helper.py verify-release --repository Ezreal-byte/GoIM
+  media:
+    name: Media decoder ${{ matrix.os }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, os: windows, arch: amd64}
+          - {runner: macos-15, os: darwin, arch: arm64}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - if: matrix.os == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: bash packaging/media/build.sh ${{ matrix.os }} ${{ matrix.arch }} media-bundle
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: decoder-${{ matrix.os }}-${{ matrix.arch }}
+          path: media-bundle
+          if-no-files-found: error
+          retention-days: 3
+  build:
+    needs: [media, verify-helper]
+    permissions:
+      contents: read
+      actions: read
+    env:
+      GOIM_MEDIA_BUNDLE: ${{ github.workspace }}/GoIM/.runtime/media-bundle
+    name: ${{ matrix.os }}-${{ matrix.arch }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-2025, os: windows, arch: amd64, goarch: x64}
+          - {runner: macos-15, os: darwin, arch: arm64, goarch: arm64}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: GoIM
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {path: GoIM}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.3'
+          architecture: ${{ matrix.goarch }}
+          cache-dependency-path: GoIM/go.sum
+      - name: Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          if [[ "$RUNNER_ARCH" == X64 && -f /etc/apt/apt-mirrors.txt ]]; then
+            printf '%s\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+          apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          # Publish corresponding source for the libraries shipped offline.
+          sudo sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/ubuntu.sources
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          # Keep bundled binaries at repository versions whose exact source
+          # archives are available for the corresponding-source artifact.
+          sudo apt-get "${apt_options[@]}" upgrade -y
+          sudo apt-get "${apt_options[@]}" install -y xclip libx11-6 libx11-xcb1 libxcb1 libxcb-shape0 libxkbcommon0 libxkbcommon-x11-0 libvulkan1 mesa-vulkan-drivers fonts-noto-cjk xvfb xdotool libdigest-sha-perl build-essential meson ninja-build libgtk-3-dev gsettings-desktop-schemas gettext itstool curl xz-utils x11-utils dbus-x11 libpulse0 libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 libxcb-randr0 libxcb-shm0 libxtst6 libxfixes3
+          sudo apt-get "${apt_options[@]}" install -y cmake pkg-config libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libxfixes-dev libxext-dev libxss-dev libxtst-dev libxkbcommon-dev libdbus-1-dev libfontconfig1-dev python3-pil
+          sudo apt-get "${apt_options[@]}" install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav
+      - name: Install the portable Shotlet toolchain
+        if: runner.os == 'Linux'
+        run: bash packaging/shotlet/install-zig.sh "$RUNNER_TEMP/shotlet-toolchain"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: decoder-${{ matrix.os }}-${{ matrix.arch }}
+          path: GoIM/.runtime/media-bundle
+      - name: Fetch the pinned remote desktop helper
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HELPER_TARGET: ${{ matrix.os }}-${{ matrix.arch }}
+        run: python scripts/remote-helper.py fetch --repository Ezreal-byte/GoIM --target "$HELPER_TARGET" --output .runtime/remote-helper
+      - name: Verify remote desktop helper
+        run: |
+          python - <<'PY'
+          import os, pathlib, subprocess
+          name = 'goim-rd.exe' if os.name == 'nt' else 'goim-rd'
+          helper = pathlib.Path('.runtime/remote-helper', name).resolve()
+          helper.chmod(0o755)
+          proc = subprocess.run([str(helper)], capture_output=True, timeout=15)
+          assert proc.returncode == 1, (proc.returncode, proc.stderr)
+          PY
+      - name: Verify an authorized remote desktop session on X11
+        if: runner.os == 'Linux'
+        env:
+          GOIM_TEST_REMOTE_DESKTOP_X11: '1'
+          XDG_SESSION_TYPE: x11
+          RUSTDESK_FORCED_DISPLAY_SERVER: x11
+        run: |
+          export GOIM_REMOTE_DESKTOP_HELPER="$PWD/.runtime/remote-helper/goim-rd"
+          env -u WAYLAND_DISPLAY dbus-run-session -- xvfb-run -a -s '-screen 0 1280x720x24 -noreset' \
+            go test ./internal/core -run '^TestRemoteDesktopNativeX11$' -v -count=1 -timeout=60s
+      - name: Verify bundled video decoding
+        run: |
+          chmod +x .runtime/media-bundle/goim-media*
+          go test ./internal/media -run '^TestBundledDecoder$' -count=1
+      - name: Verify native architecture and dependencies
+        run: |
+          test "$(go env GOARCH)" = '${{ matrix.arch }}'
+          go mod download
+          test "$(go list -m -f '{{with .Replace}}{{.Path}}{{end}}' github.com/vivaui/viva)" = 'github.com/Ezreal-byte/viva'
+          git diff --exit-code -- go.mod go.sum
+      - name: Format, vet and full tests
+        run: |
+          test -z "$(gofmt -l cmd internal)"
+          go vet ./...
+          go test ./... -count=1 -timeout=180s
+      - name: Windows notification area regression
+        if: runner.os == 'Windows'
+        run: go test github.com/vivaui/viva/internal/platform/windows -run '^Test(NotificationIconCarriesABalloonWithoutShowingATrayEntry|TaskbarCreatedInvalidatesTheNotificationCarrier|NotificationModifyFailureRetriesAdd|NotificationCarrierRecoversAfterAModifyAndAddFailure|StatusHover.*)$' -count=1
+      - name: Windows detached chat and native video regression
+        if: matrix.os == 'windows'
+        env:
+          GOIM_NATIVE_WINDOW_TEST: '1'
+        run: go test ./internal/desktop -run '^TestNative(DetachedWindowKeepsMainWindow|VideoPreviewAndViewerKeepsMainWindow)$' -count=1 -timeout=60s -v
+      - name: Linux native video and buffering regression
+        if: matrix.os == 'linux'
+        env:
+          VIVA_REQUIRE_GSTREAMER: '1'
+          VIVA_LINUX_VIDEO_NATIVE: '1'
+          VIVA_SOFTWARE_RENDERING: '1'
+        run: |
+          go test -race github.com/vivaui/viva/internal/media -run '^TestGStreamer' -count=1 -timeout=90s -v
+          xvfb-run -a go test github.com/vivaui/viva/ui/video -run '^TestLinuxNativeVideoView$' -count=1 -timeout=30s -v
+      - name: Upstream system authentication contract
+        run: go test github.com/vivaui/viva/app/systemauth -count=1 -timeout=45s
+      - name: macOS status item regression
+        if: runner.os == 'macOS'
+        run: go test github.com/vivaui/viva/internal/platform/darwin -run '^TestNativeStatusItemMenuDelegateAndSelection$' -count=1 -v
+      - name: macOS application startup thread guard
+        if: runner.os == 'macOS'
+        run: go test github.com/vivaui/viva/app -run '^TestNativeStartupRejectsNonMainThread$' -count=1 -timeout=45s -v
+      - name: Linux tray first frame and exposure regression
+        if: runner.os == 'Linux'
+        env:
+          VIVA_TEST_NOTIFICATION_XVFB: '1'
+        run: xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' go test github.com/vivaui/viva/internal/platform/linux -run '^Test(TrayWindowQueuedRedrawBeforeInput|TrayWindowRepaintsLaterExposure|TrayPanelUsesX11PixelsForScaledActivation|ExposureDoesNotPaintHiddenOrForeignWindow)$' -count=1 -timeout=45s -v
+      - name: Core and background media race tests
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
+        run: go test -race ./internal/core ./internal/desktop ./internal/ipmsg ./internal/neiwangtong -count=1 -timeout=180s
+      - name: Shared catalog ordering regression on macOS Intel
+        if: matrix.os == 'darwin' && matrix.arch == 'amd64'
+        run: go test ./internal/core -run 'TestCatalogRejectsOutOfOrderInitialSnapshot|TestUnsharingPreservesDownloadedMetadata' -count=20 -timeout=120s
+      - name: Offscreen UI screenshots
+        env:
+          GOIM_QA_SCREENSHOTS: ${{ github.workspace }}/GoIM/artifacts/screenshots
+          GOIM_CHAT_QA_SCREENSHOTS: ${{ github.workspace }}/GoIM/artifacts/screenshots/chat
+          GOIM_CHAT_POLISH_QA: ${{ github.workspace }}/GoIM/artifacts/screenshots/chat
+          GOIM_SNIP_SHOT_DIR: ${{ github.workspace }}/GoIM/artifacts/screenshots/snip
+          GOIM_SHARE_LIST_QA: ${{ github.workspace }}/GoIM/artifacts/screenshots/shares
+          GOIM_TRANSFER_QA: ${{ github.workspace }}/GoIM/artifacts/screenshots/transfers
+        run: |
+          go test -tags vivahead ./internal/desktop -run 'TestShellScreenshotQA|TestDesktopScaleMatrix|TestShellContextScreenshotQA|TestShareListDesignScreenshots|TestTransferDesignScreenshots|TestChatLayoutScreenshotQA|TestChatPolishQA|TestProfileAvatarEditorScreenshotQA|TestSettingsInterfaceFontScreenshotQA|TestDesktopFeatureRepairScreenshotQA|TestRelease013ScreenshotQA|TestVoiceCallScreenshotQA|TestFilePickerSupportScreenshotQA|TestRelease014ScreenshotQA|TestMixedDraftScreenshotQA' -count=1 -timeout=180s
+          go test -tags vivahead ./cmd/goim-snip -run '^TestEditorScreenshots$' -count=1 -timeout=60s
+      - name: Native content resize
+        env:
+          VIVA_NATIVE_WINDOW_SIZE_TEST: '1'
+        run: |
+          case '${{ matrix.os }}' in
+            windows) go test github.com/vivaui/viva/app -run '^TestNativeProgrammaticWindowSize$' -count=1 -timeout=45s ;;
+            linux) xvfb-run -a go test github.com/vivaui/viva/app -run '^TestNativeProgrammaticWindowSize$' -count=1 -timeout=45s ;;
+            darwin) go test github.com/vivaui/viva/app -run '^TestWindowSetSize' -count=1 -timeout=45s ;;
+          esac
+      - name: Native global shortcut lifecycle
+        env:
+          VIVA_NATIVE_GLOBAL_SHORTCUT_TEST: '1'
+        run: |
+          case '${{ matrix.os }}' in
+            windows) go test github.com/vivaui/viva/internal/platform/windows -run '^TestNative.*GlobalShortcut' -count=1 -timeout=30s -v ;;
+            linux) xvfb-run -a go test github.com/vivaui/viva/internal/platform/linux -run '^TestNativeX11GlobalShortcut$' -count=1 -timeout=30s -v ;;
+            darwin) go test github.com/vivaui/viva/internal/platform/darwin -run '^TestNativeCarbonGlobalShortcut$' -count=1 -timeout=30s -v ;;
+          esac
+      - name: Native Direct2D point ABI and rendering benchmark
+        if: matrix.os == 'windows'
+        run: |
+          mkdir -p artifacts
+          go test github.com/vivaui/viva/internal/platform/windows -run '^Test(DirectTextLayoutOriginByValue|HiddenNativeEditorDoesNotDrawColorEmoji)$' -count=1
+          go test github.com/vivaui/viva/internal/platform/windows -run '^$' -bench '^BenchmarkRasterizeOnly$' -benchtime=100ms -benchmem -count=3 > artifacts/framework-render-benchmark.txt
+      - name: Windows three-process smoke
+        if: matrix.os == 'windows'
+        shell: pwsh
+        run: ./scripts/smoke-headless.ps1
+      - name: Windows NSIS compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $compiler = Get-Command makensis.exe -ErrorAction SilentlyContinue
+          if ($compiler) { return }
+
+          $nsis = Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'NSIS'
+          if (!(Test-Path -LiteralPath (Join-Path $nsis 'makensis.exe'))) {
+            # Download the portable archive directly to avoid the Chocolatey metadata service.
+            $tools = Join-Path $env:RUNNER_TEMP 'goim-nsis'
+            New-Item -ItemType Directory -Path $tools | Out-Null
+            $package = Join-Path $tools 'nsis.portable.zip'
+            Invoke-WebRequest -Uri 'https://packages.chocolatey.org/nsis.portable.3.13.0.nupkg' -OutFile $package -TimeoutSec 40 -MaximumRetryCount 3 -RetryIntervalSec 3
+            Expand-Archive -LiteralPath $package -DestinationPath $tools
+            $archive = Join-Path $tools 'tools/nsis-3.13.zip'
+            $expected = 'BA63DFFC4410EE89193E1CB5A41989991BD77C61068DA17E3156D136B7B0B3D8'
+            if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
+              throw 'The portable NSIS archive does not match the official checksum.'
+            }
+            Expand-Archive -LiteralPath $archive -DestinationPath $tools
+            $nsis = Join-Path $tools 'nsis-3.13'
+          }
+
+          & (Join-Path $nsis 'makensis.exe') /VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "NSIS_HOME=$nsis" >> $env:GITHUB_ENV
+          $nsis >> $env:GITHUB_PATH
+      - name: Verify Windows installer exit guard compiles
+        if: runner.os == 'Windows'
+        env:
+          GOIM_SETUP_COMPILER_QA: '1'
+        run: go test ./cmd/package -run '^TestWindowsSetup' -count=1 -timeout=90s
+      - name: Verify signed update, installation and relaunch
+        if: matrix.os != 'linux'
+        env:
+          GOIM_NATIVE_UPGRADE_TEST: '1'
+        run: go test ./internal/selfupdate -run '^TestNativeUpgrade$' -count=1 -timeout=180s
+      - name: Native release package
+        env:
+          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          # Preview builds are isolated from the stable update channel.
+          GOIM_UPDATE_PUBLIC_KEY: ''
+          # Linux desktop releases use Viva's pure-Go path. A cgo build binds
+          # to the runner's glibc and will not start on older Kylin/UOS hosts.
+          CGO_ENABLED: ${{ matrix.os == 'linux' && '0' || '1' }}
+        run: |
+          bundle="$PWD/.runtime/remote-helper"
+          manifest_sha=$(python -c 'import hashlib,pathlib,sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$bundle/manifest.json")
+          args=(--version "${PACKAGE_VERSION#v}" --commit "$GITHUB_SHA"
+            --remote-desktop-bundle "$bundle" --remote-desktop-manifest-sha256 "$manifest_sha")
+          if [ '${{ matrix.os }}' = windows ]; then args+=(--windows-setup); fi
+          go run ./cmd/package "${args[@]}"
+      - name: Verify the packaged Linux screenshot helper
+        if: runner.os == 'Linux'
+        env:
+          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          helper="dist/GoIM_${PACKAGE_VERSION#v}_linux_${PACKAGE_ARCH}/lib/goim/shotlet/shotlet-capture"
+          source=.runtime/shotlet/shotlet-2fa20c7e4930f5c36a98b0132668862334f5614b
+          xvfb-run -a -s '-screen 0 1280x800x24 -noreset' python3 packaging/shotlet/test-sdk.py \
+            --helper "$helper" --source "$source" --artifacts artifacts/shotlet-sdk
+          VK_DRIVER_FILES=/nonexistent-goim-icd.json VK_ICD_FILENAMES=/nonexistent-goim-icd.json \
+            xvfb-run -a -s '-screen 0 1280x800x24 -noreset' python3 packaging/shotlet/test-sdk.py \
+            --helper "$helper" --source "$source" --artifacts artifacts/shotlet-software-sdk
+      - name: Verify Windows installers and shortcut icons
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: ./packaging/windows/verify.ps1 -Version $env:PACKAGE_VERSION.TrimStart('v') -Architecture $env:PACKAGE_ARCH -SkipMSI
+      - name: Linux DEB or macOS DMG
+        if: runner.os != 'Windows'
+        env:
+          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_OS: ${{ matrix.os }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: bash packaging/unix.sh "${PACKAGE_VERSION#v}" "$PACKAGE_OS" "$PACKAGE_ARCH"
+      - name: Verify packaged macOS startup
+        if: runner.os == 'macOS'
+        env:
+          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          sw_vers
+          python3 packaging/macos/smoke_startup.py \
+            "dist/GoIM_${PACKAGE_VERSION#v}_darwin_$PACKAGE_ARCH.zip" \
+            "$PACKAGE_ARCH" artifacts/startup
+      - name: Linux offline file dialog and corresponding sources
+        if: runner.os == 'Linux'
+        env:
+          PACKAGE_VERSION: 0.3.1-rd-preview.4
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          name="GoIM_${PACKAGE_VERSION#v}_linux_$PACKAGE_ARCH"
+          GOIM_TEST_DIALOG_RUNTIME="$PWD/dist/$name/lib/goim/file-dialog" xvfb-run -a go test ./cmd/package -run '^TestBundledLinuxDialogOffline$' -count=1 -timeout=90s
+          clipboard_test=$(mktemp -d)
+          ln -s "$PWD/dist/$name/lib" "$clipboard_test/lib"
+          go test -c -o "$clipboard_test/GoIM" ./internal/desktop
+          xvfb-run -a env -u WAYLAND_DISPLAY PATH=/nonexistent GOIM_CLIPBOARD_TEST=1 "$clipboard_test/GoIM" -test.run '^TestNativeClipboardPNGRoundTrip$' -test.timeout=30s
+          bash packaging/linux/collect-dialog-sources.sh "dist/$name/lib/goim/file-dialog" "dist/$name-file-dialog-sources.tar.xz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: GoIM-${{ matrix.os }}-${{ matrix.arch }}
+          path: |
+            GoIM/dist/*.zip
+            GoIM/dist/*.tar.gz
+            GoIM/dist/*-file-dialog-sources.tar.xz
+            GoIM/dist/*-Setup.exe
+            GoIM/dist/*.dmg
+            GoIM/dist/*.deb
+            GoIM/dist/*.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: QA-${{ matrix.os }}-${{ matrix.arch }}
+          path: GoIM/artifacts/
+          retention-days: 14

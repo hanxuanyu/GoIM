@@ -78,6 +78,12 @@ type aiSettingsPanel struct {
 	manualTool                                        ui.Field
 	approvals                                         []aiApprovalView
 	taskLines                                         []string
+	detailID                                          string
+	detailRevision                                    uint64
+	detailEvents                                      []aiTaskEventView
+	detailSelected                                    int
+	detailBody                                        ui.Field
+	detailSummary                                     string
 	managed                                           map[string]bool
 	openSettings                                      func()
 }
@@ -111,6 +117,14 @@ func (u *UI) attachAI(service domain.AIService) {
 }
 
 func (a *aiSettingsPanel) closeModal() {
+	if a.modal == "task-detail" && a.service != nil {
+		a.service.SubmitAI(domain.AICommand{Kind: "close_task_detail"})
+	}
+	a.detailID, a.detailSummary = "", ""
+	a.detailEvents = nil
+	a.detailBody.SetText("")
+	a.detailRevision = 0
+	a.state.TaskDetail = nil
 	a.modal = ""
 	a.key.SetText("")
 	for i := range a.headerChoices {
@@ -137,6 +151,7 @@ func (a *aiSettingsPanel) observe(state domain.State) {
 		return
 	}
 	a.state = a.service.AISnapshot()
+	a.observeTaskDetail()
 	if a.pendingSave && a.state.Problem == "" && a.state.ConfigVersion > a.saveVersion {
 		a.closeModal()
 	}
@@ -443,10 +458,10 @@ func (p *Panels) drawAIAdvanced(theme ui.Theme) {
 	a := &p.ai
 	panelSection(i18n.T("任务与模型限额"), i18n.T("同时最多 2 个任务，每小时最多 30 个。工具执行和等待确认共用任务超时。"), func() {
 		p.aiText(theme, "context", "上下文消息数", "1 至 40，仅包含当前会话文字，总计不超过 48 KiB", &a.context, "12")
-		p.aiText(theme, "timeout", "任务超时秒数", "5 至 300，包含等待人工确认的时间", &a.timeout, "90")
+		p.aiText(theme, "timeout", "任务超时秒数", "5 至 3600，包含等待人工确认的时间", &a.timeout, "90")
 		p.aiText(theme, "cooldown", "回复冷却秒数", "1 至 3600，限制同一会话连续触发", &a.cooldown, "5")
 		p.aiText(theme, "output", "最大输出 Token", "1 至 8192", &a.output, "1024")
-		p.aiText(theme, "calls", "最大工具调用次数", "0 至 8，设为 0 时仅允许文字回复", &a.calls, "4")
+		p.aiText(theme, "calls", "最大工具调用次数", "0 至 256，设为 0 时仅允许文字回复", &a.calls, "32")
 	})
 	panelSectionGap()
 	ui.Text(i18n.T("系统提示词"))

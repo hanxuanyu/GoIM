@@ -85,7 +85,7 @@ func TestAISettingsHeadlessLayoutAndApprovals(t *testing.T) {
 					shell, session := openShellQA(t, state, width, 960)
 					service := &aiPanelBackend{updates: make(chan struct{}, 1), state: domain.AIState{Config: domain.DefaultAIConfig(), ConfigVersion: 1}}
 					cfg := &service.state.Config
-					cfg.Providers = []domain.AIProvider{{ID: "primary", Kind: "deepseek", Name: "DeepSeek", Endpoint: "https://api.deepseek.com/v1", Model: "deepseek-chat"}, {ID: "secondary", Kind: "openai", Name: "OpenAI", Endpoint: "https://api.openai.com/v1", Model: "gpt-5-mini"}}
+					cfg.Providers = []domain.AIProvider{{ID: "primary", Kind: "deepseek", Name: "DeepSeek", Endpoint: "http://192.0.2.10/v1", Model: "deepseek-chat"}, {ID: "secondary", Kind: "openai", Name: "OpenAI", Endpoint: "https://api.openai.com/v1", Model: "gpt-5-mini"}}
 					cfg.DefaultProviderID = "primary"
 					cfg.Enabled = true
 					cfg.PeerIDs = []string{state.Conversations[1].PeerID}
@@ -148,6 +148,9 @@ func TestAISettingsHeadlessLayoutAndApprovals(t *testing.T) {
 					shot("provider")
 					if err := session.Expect("text", "deepseek-reasoner"); err != nil {
 						t.Fatal(err)
+					}
+					if err := session.Expect("text", i18n.T("HTTP 会明文传输 API Key 与消息内容。仅在可信网络使用。")); err != nil {
+						t.Fatal("remote HTTP warning was not shown", err)
 					}
 					shot("provider")
 					if err := session.Expect("layout", "clean"); err != nil {

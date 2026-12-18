@@ -36,6 +36,8 @@ type job struct {
 	ctx                       context.Context
 	cancel                    context.CancelFunc
 	answer                    chan bool
+	detail                    domain.AITaskDetail
+	traceSecrets              []string
 }
 
 type Service struct {
@@ -93,6 +95,7 @@ func (s *Service) AISnapshot() domain.AIState {
 	defer s.mu.Unlock()
 	v := s.state
 	v.Config = cloneConfig(v.Config)
+	v.TaskDetail = cloneTaskDetail(v.TaskDetail)
 	v.Tasks = slices.Clone(v.Tasks)
 	v.Approvals = slices.Clone(v.Approvals)
 	v.ProviderKeys = slices.Clone(v.ProviderKeys)
@@ -251,10 +254,42 @@ func (s *Service) command(c domain.AICommand) {
 			}
 		}
 		s.mu.Unlock()
+	case "task_detail":
+		if view := s.backend.ReadAutomation(-1); view.Locked || view.ResetPending {
+			return
+		}
+		s.mu.Lock()
+		s.state.TaskDetail = nil
+		for _, task := range s.state.Tasks {
+			if task.ID != c.ID {
+				continue
+			}
+			if j := s.active[c.ID]; j != nil {
+				s.state.TaskDetail = cloneTaskDetail(&j.detail)
+			} else {
+				detail, err := loadTaskDetail(s.dir, c.ID)
+				if err != nil {
+					detail = domain.AITaskDetail{TaskID: c.ID, Problem: "此任务没有可用的执行详情，旧版本记录不包含交互内容。"}
+				}
+				s.state.TaskDetail = &detail
+			}
+			break
+		}
+		s.signalLocked()
+		s.mu.Unlock()
+	case "close_task_detail":
+		s.mu.Lock()
+		s.state.TaskDetail = nil
+		s.signalLocked()
+		s.mu.Unlock()
 	case "clear_records":
 		s.mu.Lock()
 		if len(s.active) == 0 {
 			s.state.Tasks = nil
+			s.state.TaskDetail = nil
+			if err := pruneTaskDetails(s.dir, nil); err != nil {
+				s.state.Problem = "清理任务详情失败，请检查数据目录权限"
+			}
 			s.persistLocked()
 			s.signalLocked()
 		}
@@ -324,6 +359,10 @@ func (s *Service) observe() {
 		batch := s.backend.ReadAutomation(s.cursor)
 		s.cursor = batch.Cursor
 		s.mu.Lock()
+		if batch.Locked || batch.ResetPending {
+			s.state.TaskDetail = nil
+			s.signalLocked()
+		}
 		for _, j := range s.active {
 			if j.trigger == "" {
 				continue
@@ -445,19 +484,20 @@ func (s *Service) start(cfg domain.AIConfig, m domain.AutomationMessage, view do
 		return
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, time.Duration(cfg.TimeoutSeconds)*time.Second)
-	j := &job{id: id, conversation: m.ConversationID, trigger: m.ID, ctx: ctx, cancel: cancel}
+	j := &job{id: id, conversation: m.ConversationID, trigger: m.ID, ctx: ctx, cancel: cancel, detail: domain.AITaskDetail{TaskID: id}}
 	s.active[id] = j
 	s.state.Problem = ""
 	if len(s.state.Tasks) >= 100 {
 		s.state.Tasks = slices.Clone(s.state.Tasks[len(s.state.Tasks)-99:])
 	}
-	s.state.Tasks = append(s.state.Tasks, domain.AITask{ID: id, ConversationID: m.ConversationID, TriggerID: m.ID, Status: "running", UpdatedAt: now})
+	s.state.Tasks = append(s.state.Tasks, domain.AITask{ID: id, ConversationID: m.ConversationID, TriggerID: m.ID, Status: "running", UpdatedAt: now, StartedAt: now, Provider: cfg.DefaultProviderID, Model: cfg.Model, MaxToolCalls: cfg.MaxToolCalls})
 	if !s.persistLocked() {
 		delete(s.active, id)
 		cancel()
 		s.signalLocked()
 		return
 	}
+	_ = pruneTaskDetails(s.dir, s.state.Tasks)
 	s.signalLocked()
 	s.wg.Add(1)
 	go func() {
@@ -469,7 +509,16 @@ func (s *Service) start(cfg domain.AIConfig, m domain.AutomationMessage, view do
 			default:
 			}
 		}()
+		s.trace(j, domain.AITaskEvent{Kind: "task", Status: "running", Content: "任务已开始"})
 		err := s.run(j, cfg, view)
+		event := domain.AITaskEvent{Kind: "task", Status: "submitted", Content: "回复已提交可靠投递链路"}
+		if err != nil {
+			event.Status, event.Content = "failed", err.Error()
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				event.Status = "cancelled"
+			}
+		}
+		s.trace(j, event)
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		delete(s.active, id)
@@ -482,13 +531,18 @@ func (s *Service) start(cfg domain.AIConfig, m domain.AutomationMessage, view do
 			t.Status = "submitted"
 			if err != nil {
 				t.Status = "failed"
+				t.Error = redactTaskText(err.Error(), j.traceSecrets)
 				if ctx.Err() != nil || errors.Is(err, context.Canceled) {
 					t.Status = "cancelled"
 				} else {
-					s.state.Problem = err.Error()
+					s.state.Problem = t.Error
 				}
 			}
 			t.UpdatedAt = time.Now()
+			t.FinishedAt = t.UpdatedAt
+		}
+		if err := saveTaskDetail(s.dir, j.detail); err != nil {
+			s.state.Problem = "保存任务详情失败"
 		}
 		s.persistLocked()
 		s.signalLocked()
@@ -523,7 +577,15 @@ func (s *Service) taskStatus(j *job, status string, tool bool) bool {
 	return ok
 }
 
-func (s *Service) approve(j *job, t availableTool, call toolCall, sequence int) error {
+func (s *Service) approve(j *job, t availableTool, call toolCall, sequence int) (err error) {
+	defer func() {
+		status := "allowed"
+		content := "已允许工具操作"
+		if err != nil {
+			status, content = "denied", err.Error()
+		}
+		s.trace(j, domain.AITaskEvent{Kind: "approval", Status: status, Server: t.server.config.Name, Tool: t.name, CallID: call.ID, Content: content})
+	}()
 	if !s.valid(j) {
 		return context.Canceled
 	}
@@ -541,6 +603,7 @@ func (s *Service) approve(j *job, t availableTool, call toolCall, sequence int) 
 		ConversationID: j.conversation, Server: t.server.config.Name, Tool: t.name, Arguments: call.Function.Arguments})
 	s.signalLocked()
 	s.mu.Unlock()
+	s.trace(j, domain.AITaskEvent{Kind: "approval", Status: "waiting", Server: t.server.config.Name, Tool: t.name, CallID: call.ID, Content: "等待人工确认"})
 	s.taskStatus(j, "waiting", false)
 	defer func() {
 		s.mu.Lock()
@@ -567,6 +630,7 @@ func (s *Service) run(j *job, cfg domain.AIConfig, view domain.AutomationContext
 	if err != nil {
 		return err
 	}
+	s.addTraceSecrets(j, key)
 	request := modelRequest{Model: cfg.Model, MaxTokens: cfg.MaxOutputTokens,
 		Messages: []modelMessage{{Role: "system", Content: cfg.SystemPrompt}}}
 	remaining := 48 << 10
@@ -604,12 +668,16 @@ func (s *Service) run(j *job, cfg domain.AIConfig, view domain.AutomationContext
 		if err != nil {
 			return err
 		}
+		for _, values := range headers {
+			s.addTraceSecrets(j, values...)
+		}
 		m := &mcpClient{config: cfg, http: s.client, auth: headers}
 		defer m.close()
 		list, err := m.discover(j.ctx)
 		if err != nil {
 			return err
 		}
+		s.trace(j, domain.AITaskEvent{Kind: "discovery", Status: "completed", Server: cfg.Name, Content: traceJSON(listDefinitions(list))})
 		for _, t := range list {
 			tools[t.definition.Function.Name] = t
 			request.Tools = append(request.Tools, t.definition)
@@ -618,56 +686,85 @@ func (s *Service) run(j *job, cfg domain.AIConfig, view domain.AutomationContext
 	if len(request.Tools) > 32 {
 		return errors.New("单次任务最多开放 32 个工具")
 	}
-	used := 0
+	used, round := 0, 0
+	tracedMessages := 0
+	lastResult := ""
 	for {
 		if !s.valid(j) {
 			return context.Canceled
 		}
+		finalizing := used >= cfg.MaxToolCalls
+		if finalizing {
+			request.Tools, request.ToolChoice = nil, "none"
+		}
+		if finalizing && cfg.MaxToolCalls > 0 {
+			request.Messages = append(request.Messages, modelMessage{Role: "system", Content: fmt.Sprintf("本次任务已达到 %d 次工具调用尝试的上限。所有未执行的调用均不得视为成功。请根据已有结果给出最终文字回复，明确已完成内容及尚未完成的部分，不再调用工具。", cfg.MaxToolCalls)})
+			s.trace(j, domain.AITaskEvent{Kind: "limit", Status: "reached", Content: fmt.Sprintf("已达到 %d 次工具调用尝试上限，开始总结已有结果。", cfg.MaxToolCalls)})
+		}
+		round++
+		traceRequest := request
+		traceRequest.Messages = request.Messages[tracedMessages:]
+		if round > 1 {
+			traceRequest.Tools = nil
+		}
+		s.trace(j, domain.AITaskEvent{Kind: "model_request", Status: "running", Round: round, Content: traceJSON(traceRequest)})
+		compactModelContext(&request)
+		tracedMessages = len(request.Messages)
+		s.mu.Lock()
+		for i := range s.state.Tasks {
+			if t := &s.state.Tasks[i]; t.ID == j.id {
+				t.ModelCalls++
+				t.UpdatedAt = time.Now()
+			}
+		}
+		s.signalLocked()
+		s.mu.Unlock()
+		started := time.Now()
 		message, err := complete(j.ctx, s.client, cfg.Endpoint, key, request)
 		if err != nil {
+			s.trace(j, domain.AITaskEvent{Kind: "model_response", Status: "failed", Round: round, Content: err.Error(), DurationMillis: time.Since(started).Milliseconds()})
+			if finalizing && s.valid(j) {
+				return s.sendReply(j, budgetFallback(used, lastResult))
+			}
 			return err
 		}
+		s.trace(j, domain.AITaskEvent{Kind: "model_response", Status: "completed", Role: "assistant", Round: round, Content: traceJSON(message), DurationMillis: time.Since(started).Milliseconds()})
 		request.Messages = append(request.Messages, message)
+		if finalizing {
+			if len(message.ToolCalls) != 0 || strings.TrimSpace(message.Content) == "" {
+				message.Content = budgetFallback(used, lastResult)
+			}
+			return s.sendReply(j, message.Content)
+		}
 		if len(message.ToolCalls) == 0 {
 			if strings.TrimSpace(message.Content) == "" {
 				return errors.New("模型未返回文字回复")
 			}
-			if !s.valid(j) {
-				return context.Canceled
-			}
-			if !s.taskStatus(j, "sending", false) {
-				return errors.New("无法保存发送任务")
-			}
-			done := make(chan error, 1)
-			s.backend.Submit(domain.Command{Kind: domain.SendAutomaticReply,
-				AutomaticReply: &domain.AutomaticReply{RequestID: j.id, ConversationID: j.conversation, TriggerID: j.trigger, Text: message.Content, Context: j.ctx},
-				OnResult:       func(err error) { done <- err }})
-			select {
-			case <-j.ctx.Done():
-				return j.ctx.Err()
-			case err := <-done:
-				return err
-			}
-		}
-		if used+len(message.ToolCalls) > cfg.MaxToolCalls {
-			return errors.New("模型工具调用次数超出限制，已停止任务")
+			return s.sendReply(j, message.Content)
 		}
 		for _, call := range message.ToolCalls {
-			used++
 			t, exists := tools[call.Function.Name]
+			event := domain.AITaskEvent{Kind: "tool_request", Status: "requested", Tool: call.Function.Name, CallID: call.ID, Content: call.Function.Arguments, Round: round}
+			if exists {
+				event.Server, event.Tool = t.server.config.Name, t.name
+			}
+			s.trace(j, event)
+			if used >= cfg.MaxToolCalls {
+				result := "已达到本次任务的工具调用尝试上限，此调用未执行。请根据已有结果总结。"
+				request.Messages = append(request.Messages, modelMessage{Role: "tool", ToolCallID: call.ID, Content: result})
+				event.Kind, event.Status, event.Content = "tool_result", "skipped", result
+				s.trace(j, event)
+				continue
+			}
+			used++
 			if !exists {
 				return errors.New("模型请求了未授权的工具")
 			}
 			if err := validateArguments(t.definition.Function.Parameters, []byte(call.Function.Arguments)); err != nil {
-				// Validation failures are safe to report to the model because no
-				// external operation has started. This lets it correct malformed
-				// arguments and still produce a user-facing answer. Actual MCP
-				// execution errors remain terminal because their outcome may be
-				// uncertain and must not be retried automatically.
-				request.Messages = append(request.Messages, modelMessage{
-					Role: "tool", ToolCallID: call.ID,
-					Content: "工具参数校验失败，工具未执行。请根据提供的 inputSchema 修正参数后重试。",
-				})
+				result := "工具参数校验失败，工具未执行。请根据提供的 inputSchema 修正参数后重试。"
+				request.Messages = append(request.Messages, modelMessage{Role: "tool", ToolCallID: call.ID, Content: result})
+				event.Kind, event.Status, event.Content = "tool_result", "invalid", result+"\n"+err.Error()
+				s.trace(j, event)
 				continue
 			}
 			if err := s.approve(j, t, call, used); err != nil {
@@ -679,13 +776,157 @@ func (s *Service) run(j *job, cfg domain.AIConfig, view domain.AutomationContext
 			if !s.taskStatus(j, "running", true) {
 				return errors.New("无法保存工具执行记录")
 			}
+			started := time.Now()
 			result, err := t.call(j.ctx, call.Function.Arguments)
+			event.Kind, event.Status, event.Content, event.DurationMillis = "tool_result", "completed", result, time.Since(started).Milliseconds()
+			if err != nil {
+				event.Status, event.Content = "failed", err.Error()
+			}
+			s.trace(j, event)
 			if err != nil {
 				return err
-			} // uncertain operations are never retried automatically
+			} // Uncertain operations are never retried automatically.
+			lastResult = result
 			request.Messages = append(request.Messages, modelMessage{Role: "tool", Content: result, ToolCallID: call.ID})
 		}
 	}
+}
+
+func (s *Service) sendReply(j *job, text string) error {
+	if !s.valid(j) {
+		return context.Canceled
+	}
+	if !s.taskStatus(j, "sending", false) {
+		return errors.New("无法保存发送任务")
+	}
+	s.trace(j, domain.AITaskEvent{Kind: "reply", Status: "sending", Role: "assistant", Content: text})
+	done := make(chan error, 1)
+	s.backend.Submit(domain.Command{Kind: domain.SendAutomaticReply,
+		AutomaticReply: &domain.AutomaticReply{RequestID: j.id, ConversationID: j.conversation, TriggerID: j.trigger, Text: text, Context: j.ctx},
+		OnResult:       func(err error) { done <- err }})
+	select {
+	case <-j.ctx.Done():
+		return j.ctx.Err()
+	case err := <-done:
+		return err
+	}
+}
+
+func budgetFallback(used int, result string) string {
+	text := fmt.Sprintf("本次任务已达到 %d 次工具调用尝试的上限，已停止继续调用工具。最终总结暂不可用，任务可能尚未全部完成。", used)
+	if result != "" {
+		text += "\n\n最后一次工具返回的原始结果（不代表整个任务已完成）\n" + boundedText(result, 8<<10)
+	}
+	return text
+}
+
+// Preserve protocol call/result pairs while shortening older large tool payloads.
+// Full local events remain available up to the separate trace storage limits.
+func compactModelContext(request *modelRequest) {
+	total := 0
+	for _, m := range request.Messages {
+		total += len(m.Content) + len(m.ReasoningContent)
+		for _, c := range m.ToolCalls {
+			total += len(c.Function.Arguments)
+		}
+	}
+	if total <= 256<<10 {
+		return
+	}
+	for i := range request.Messages {
+		m := &request.Messages[i]
+		if m.Role != "tool" || len(m.Content) <= 512 {
+			continue
+		}
+		original := len(m.Content)
+		m.Content = boundedText(m.Content, 512) + "\n[较早的工具结果因上下文大小限制已缩短，完整内容见本地任务详情（受记录容量限制）。]"
+		total -= original - len(m.Content)
+		if total <= 256<<10 {
+			return
+		}
+	}
+	// Remove complete older assistant/tool turns together so every remaining
+	// tool result retains its matching assistant call. Keep original chat context.
+	for total > 256<<10 {
+		start := -1
+		for i, message := range request.Messages {
+			if len(message.ToolCalls) > 0 {
+				start = i
+				break
+			}
+		}
+		if start < 0 {
+			break
+		}
+		end := start + 1
+		for end < len(request.Messages) && request.Messages[end].Role == "tool" {
+			end++
+		}
+		if end >= len(request.Messages)-1 {
+			break
+		}
+		for _, message := range request.Messages[start:end] {
+			total -= len(message.Content) + len(message.ReasoningContent)
+			for _, call := range message.ToolCalls {
+				total -= len(call.Function.Arguments)
+			}
+		}
+		request.Messages = slices.Delete(request.Messages, start, end)
+	}
+}
+
+func boundedText(text string, limit int) string {
+	if len(text) <= limit {
+		return text
+	}
+	for limit > 0 && text[limit]&0xc0 == 0x80 {
+		limit--
+	}
+	return text[:limit] + "\n[内容已截断]"
+}
+
+func listDefinitions(tools []availableTool) []toolDefinition {
+	result := make([]toolDefinition, 0, len(tools))
+	for _, t := range tools {
+		result = append(result, t.definition)
+	}
+	return result
+}
+
+func traceJSON(value any) string { data, _ := json.MarshalIndent(value, "", "  "); return string(data) }
+
+func cloneTaskDetail(detail *domain.AITaskDetail) *domain.AITaskDetail {
+	if detail == nil {
+		return nil
+	}
+	clone := *detail
+	clone.Events = slices.Clone(detail.Events)
+	return &clone
+}
+
+func (s *Service) addTraceSecrets(j *job, values ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, value := range values {
+		if value != "" && !slices.Contains(j.traceSecrets, value) {
+			j.traceSecrets = append(j.traceSecrets, value)
+		}
+	}
+}
+
+func (s *Service) trace(j *job, event domain.AITaskEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	appendTaskEvent(&j.detail, event, j.traceSecrets)
+	if event.Kind == "model_response" || event.Kind == "tool_result" || event.Kind == "task" {
+		if err := saveTaskDetail(s.dir, j.detail); err != nil {
+			j.detail.Problem = "保存任务详情失败，当前内容仅在本次运行中可用"
+		}
+	}
+	if s.state.TaskDetail != nil && s.state.TaskDetail.TaskID == j.id {
+		s.state.TaskDetail = cloneTaskDetail(&j.detail)
+	}
+	s.signalLocked()
 }
 
 // Binding keys to their configured endpoint also protects recovery after a
