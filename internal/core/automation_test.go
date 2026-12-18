@@ -40,6 +40,9 @@ func TestAutomationSubscribersAndTextProjection(t *testing.T) {
 			t.Fatal("subscriber lost notification")
 		}
 	}
+	eventually(t, "second incoming automation message", func() bool {
+		return len(b.ReadAutomation(0).Messages) == 2
+	})
 	batch := b.ReadAutomation(0)
 	if len(batch.Messages) != 2 || batch.Cursor != 2 || batch.More {
 		t.Fatalf("batch = %+v", batch)
