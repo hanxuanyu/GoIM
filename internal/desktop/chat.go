@@ -438,7 +438,11 @@ func (u *UI) messageBubble(conversation domain.Conversation, message domain.Mess
 		HitWith(u.messageIDs[message.ID], i18n.T("聊天消息"), gfx.HitOptions{Role: gfx.RoleGroup, SkipFocus: true}).
 		Background(background).Border(1, u.palette.bubbleBorder).Gap(3).Children(func() {
 		if message.Text != "" {
-			u.messageParagraph(message, 60, 14, 21)
+			size, height := float32(14), float32(21)
+			if emojiOnly(message.Text) {
+				size, height = jumboEmojiSize, jumboEmojiHeight
+			}
+			u.messageParagraph(message, 60, size, height)
 		}
 		if message.Kind == "text" && message.Text == "" {
 			ui.Text(i18n.T("（空消息）")).FontSize(textSize(13)).Muted()

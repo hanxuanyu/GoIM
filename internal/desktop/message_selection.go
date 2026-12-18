@@ -34,7 +34,7 @@ func (u *UI) messageParagraph(m domain.Message, limit int, size, height float32)
 	id := u.messageTextIDs[m.ID]
 	ui.Paragraph(m.Text, limit).FontSize(textSize(size)).LineHeight(textSize(height)).
 		HitWith(id, m.Text, gfx.HitOptions{Role: gfx.RoleGroup, Cursor: gfx.PointerCursorText, ReadOnly: true, SkipTab: true}).
-		Draw(u.drawTextSelection)
+		Draw(u.drawMessageText)
 	u.messageContextPointer(ui.Canvas(), id, m)
 }
 
@@ -72,31 +72,14 @@ func (u *UI) paintMessageSelection(d *ui.DrawContext) {
 	if s.id != n.ID || s.text != n.Text {
 		return
 	}
-	lines := d.Frame.Lines[n.LineFirst : n.LineFirst+n.LineCount]
-	// The paragraph has just painted these labels. Their bounds and strings
-	// include alignment and any directional marks inserted by the text engine.
-	labels := c.Texts()
-	if len(labels) < len(lines) {
+	lines, ok := paintedMessageLines(d)
+	if !ok {
 		return
 	}
-	labels = labels[len(labels)-len(lines):]
-	pointerLine := min(max(int((event.Y-d.Rect.Y)/n.LineH), 0), len(lines)-1)
-	var offset int
-	for i, line := range lines {
-		if i != 0 {
-			offset = messageLineStart(n.Text, offset)
-		}
-		visible := line
-		if !strings.HasPrefix(n.Text[offset:], line) {
-			visible = strings.TrimSuffix(line, "…")
-		}
-		end := min(offset+len(visible), len(n.Text))
-		label := labels[i]
-		markBytes := len(label.Value) - len(line)
-		if markBytes < 0 {
-			return
-		}
-		if input && i == pointerLine {
+	pointerLine := min(max(int((event.Y-d.Rect.Y)/n.LineH), 0), len(lines.lines)-1)
+	for lines.next() {
+		label, offset, end, markBytes := lines.label(), lines.start, lines.end, lines.marks
+		if input && lines.index == pointerLine {
 			byteAt := c.TextOffsetAtStyle(label.Value, label.Style, event.X-label.Bounds.X)
 			point := base.TextPoint{Offset: offset + min(max(byteAt-markBytes, 0), end-offset)}
 			if event.Kind == gfx.PointerDown && event.Button == gfx.PointerButtonSecondary {
@@ -119,6 +102,5 @@ func (u *UI) paintMessageSelection(d *ui.DrawContext) {
 				c.Fill(gfx.Rect{X: label.Bounds.X + span.X, Y: label.Bounds.Y, Width: span.Width, Height: label.Bounds.Height}, tint)
 			}
 		}
-		offset = end
 	}
 }

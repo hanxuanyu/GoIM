@@ -166,17 +166,27 @@ func (n *Node) establish(conn *tls.Conn, outbound bool, expected string) {
 	n.establishWithResult(n.ctx, conn, outbound, expected, nil)
 }
 
-func (n *Node) establishWithResult(ctx context.Context, conn *tls.Conn, outbound bool, expected string, ready chan<- bool) {
+var (
+	errPeerInterface   = errors.New("连接未经过所选网卡，请在「设置 → 网络 → 使用的网络」检查网卡，或改为「自动选择」")
+	errPeerIdentity    = errors.New("对方 GoIM 身份与预期不符")
+	errPeerUnsupported = errors.New("对方 GoIM 版本不兼容")
+)
+
+// establishWithResult reports nil on ready once the peer is registered, or the
+// stage that stopped the connection.
+func (n *Node) establishWithResult(ctx context.Context, conn *tls.Conn, outbound bool, expected string, ready chan<- error) {
 	stop := watchConnection(n.ctx, conn)
 	defer stop()
-	notify := func(ok bool) {
+	failure := errors.New("连接已关闭")
+	notify := func(err error) {
 		if ready != nil {
-			ready <- ok
+			ready <- err
 			ready = nil
 		}
 	}
-	defer func() { notify(false) }()
+	defer func() { notify(failure) }()
 	if !n.allowedConnection(conn.LocalAddr(), conn.RemoteAddr()) {
+		failure = errPeerInterface
 		conn.Close()
 		return
 	}
@@ -190,25 +200,32 @@ func (n *Node) establishWithResult(ctx context.Context, conn *tls.Conn, outbound
 	}
 	_ = conn.SetDeadline(deadline)
 	if err := conn.HandshakeContext(ctx); err != nil {
+		failure = fmt.Errorf("TLS 握手: %w", err)
 		conn.Close()
 		return
 	}
 	if err := writeFrame(conn, n.hello()); err != nil {
+		failure = fmt.Errorf("发送身份信息: %w", err)
 		conn.Close()
 		return
 	}
 	hello, err := readFrame(conn)
 	if err != nil {
+		failure = fmt.Errorf("读取对方身份信息: %w", err)
 		conn.Close()
 		return
 	}
 	certs := conn.ConnectionState().PeerCertificates
 	if len(certs) == 0 || ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			failure = err
+		}
 		conn.Close()
 		return
 	}
 	key, ok := certs[0].PublicKey.(ed25519.PublicKey)
 	if !ok || hello.Peer.ID != keyID(key) || hello.Peer.ID == keyID(n.key.Public().(ed25519.PublicKey)) || expected != "" && hello.Peer.ID != expected {
+		failure = errPeerIdentity
 		conn.Close()
 		return
 	}
@@ -239,6 +256,7 @@ func (n *Node) establishWithResult(ctx context.Context, conn *tls.Conn, outbound
 		return
 	}
 	if hello.Type != "hello" {
+		failure = errPeerUnsupported
 		conn.Close()
 		return
 	}
@@ -256,6 +274,7 @@ func (n *Node) establishWithResult(ctx context.Context, conn *tls.Conn, outbound
 	if len(hello.Avatar) > 0 {
 		path, err := n.cacheAvatar(hello.Peer.ID, hello.Avatar)
 		if err != nil {
+			failure = fmt.Errorf("对方头像无效: %w", err)
 			conn.Close()
 			return
 		}
@@ -270,6 +289,7 @@ func (n *Node) establishWithResult(ctx context.Context, conn *tls.Conn, outbound
 	}
 	if len(hello.Peer.Name) > 160 || !validProfileDetails(hello.Peer.Signature, hello.Peer.Presence, true) ||
 		!validContactDetails(hello.Peer.Details) || !validProfileLine(hello.Peer.Version, 40) {
+		failure = errors.New("对方资料格式无效")
 		conn.Close()
 		return
 	}
@@ -287,7 +307,7 @@ func (n *Node) establishWithResult(ctx context.Context, conn *tls.Conn, outbound
 		if old.peer.Address == pc.peer.Address && (old.outbound == preferred || outbound != preferred) {
 			n.mu.Unlock()
 			conn.Close()
-			notify(true)
+			notify(nil)
 			return
 		}
 		old.conn.Close()
@@ -359,9 +379,10 @@ func (n *Node) establishWithResult(ctx context.Context, conn *tls.Conn, outbound
 		}
 	}()
 	if err != nil {
+		failure = err
 		return
 	}
-	notify(true)
+	notify(nil)
 	n.async(func() {
 		n.exchangePeerRoutes()
 		n.replay(pc.peer.ID)

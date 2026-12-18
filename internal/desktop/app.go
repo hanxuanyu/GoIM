@@ -265,7 +265,7 @@ type appIDs struct {
 	mentionScope                                                                                   gfx.ID
 	mentionDismiss                                                                                 gfx.ID
 	emojiScope                                                                                     gfx.ID
-	messageMenuCopy, messageMenuSave, messageMenuRecall, messageMenuDelete                         gfx.ID
+	messageMenuCopy, messageMenuCopyLink, messageMenuSave, messageMenuRecall, messageMenuDelete    gfx.ID
 	emojiDismiss                                                                                   gfx.ID
 
 	connectScope         gfx.ID
@@ -613,7 +613,8 @@ type UI struct {
 	messageIDs          map[string]gfx.ID
 	messageTextIDs      map[string]gfx.ID
 	textSelection       messageTextSelection
-	drawTextSelection   func(*ui.DrawContext)
+	drawMessageText     func(*ui.DrawContext)
+	messageLinks        messageLinks
 	messageAvatarIDs    map[string]gfx.ID
 
 	imageCache  map[string]gfx.Bitmap
@@ -824,7 +825,7 @@ func newUIShell(backend domain.Backend, watch bool) *UI {
 	u.pendingChatDrafts = make(map[string]pendingMixedChatDraft)
 	u.chatEditorField.Bind(u.chatEditor)
 	u.acceptContactDrop, u.moveDroppedContact = u.canDropContact, u.dropContact
-	u.drawTextSelection = u.paintMessageSelection
+	u.drawMessageText = u.paintMessageText
 	u.chatFind.field.Bind(u.ensureChatSearchEditor())
 	u.windowVisible.Store(true)
 	u.palette = paletteFor(u.theme, u.state.Settings.ColorScheme)
@@ -1295,6 +1296,7 @@ func (u *UI) initIDs() {
 	u.ids.mentionDismiss = u.tree.ID(u.ids.chat, "mention-dismiss")
 	u.ids.emojiScope = u.tree.ID(u.ids.chat, "emoji-scope")
 	u.ids.messageMenuCopy = u.tree.ID(u.ids.menu, "message-copy")
+	u.ids.messageMenuCopyLink = u.tree.ID(u.ids.menu, "message-copy-link")
 	u.ids.messageMenuSave = u.tree.ID(u.ids.menu, "message-save")
 	u.ids.messageMenuRecall = u.tree.ID(u.ids.menu, "message-recall")
 	u.ids.messageMenuDelete = u.tree.ID(u.ids.menu, "message-delete")
@@ -1585,10 +1587,8 @@ func (u *UI) drawTitlebar(canvas *gfx.Canvas, bounds ui.Rect) {
 		u.lanAnchor = status.Rect()
 	}
 	if githubClicked {
-		canvas.AfterPaint(func() {
-			if err := app.OpenURL(buildinfo.RepositoryURL); err != nil {
-				u.showToast(i18n.T("无法打开链接"), err.Error(), components.ToastError)
-			}
+		openLink(canvas, buildinfo.RepositoryURL, func(report func()) { u.postUI(report) }, func(err error) {
+			u.showToast(i18n.T("无法打开链接"), err.Error(), components.ToastError)
 		})
 	}
 	if pin.Clicked() {
@@ -2620,6 +2620,7 @@ func (u *UI) rebuildSelection() {
 	if !keepSelection {
 		u.textSelection.clear()
 	}
+	u.refreshMessageLinks()
 	sort.SliceStable(u.messages, func(i, j int) bool {
 		return u.messages[i].CreatedAt.Before(u.messages[j].CreatedAt)
 	})
@@ -3138,7 +3139,7 @@ func (u *UI) onScroll(event gfx.ScrollEvent) gfx.EventResult {
 }
 
 func (u *UI) onPointer(event gfx.PointerEvent) gfx.EventResult {
-	if event.Kind == gfx.PointerDown && !u.shellMenu.open && u.textSelection.id != event.Target {
+	if event.Kind == gfx.PointerDown && !u.shellMenu.open && u.textSelection.id != event.Target && !u.keepsSelectionForLink(event) {
 		u.textSelection.clear()
 	}
 	if u.lockConcealsShell() {

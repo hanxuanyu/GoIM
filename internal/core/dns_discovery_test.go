@@ -87,7 +87,7 @@ func TestDNSDiscoveryIsOptIn(t *testing.T) {
 	}
 }
 
-func TestDNSDiscoveryPreservesFixedInterfacePolicyUntilEnabled(t *testing.T) {
+func TestFixedInterfaceAcceptsRoutedPeersOnThatInterface(t *testing.T) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		t.Fatal(err)
@@ -110,25 +110,66 @@ func TestDNSDiscoveryPreservesFixedInterfacePolicyUntilEnabled(t *testing.T) {
 			s.Network = iface.Name
 			dst := &net.TCPAddr{IP: local.IP, Port: 47842}
 			remote := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 17), Port: 47842}
-			if n.allowedConnection(dst, remote) || !n.allowedConnection(dst, dst) {
-				t.Fatal("unconfigured DNS changed the selected interface's subnet policy")
+			if !n.allowedConnection(dst, remote) || !n.allowedConnection(dst, dst) {
+				t.Fatal("a connection on the selected interface was rejected for a routed peer")
+			}
+			elsewhere := &net.TCPAddr{IP: net.IPv4(192, 0, 2, 9), Port: 47842}
+			if n.allowedConnection(elsewhere, remote) {
+				t.Fatal("a connection on another interface was accepted")
+			}
+			if !n.allowedRemote(dst) {
+				t.Fatal("a peer on the selected interface's subnet was rejected")
 			}
 			source, err := n.selectedIPFor("[2001:db8::17]:47842")
 			if err != nil || !source.Equal(local.IP) {
 				t.Fatalf("default fixed-interface source = %v, %v; want its IPv4 address", source, err)
 			}
-			s.DNSDiscovery.Server = "192.0.2.53:53"
-			if !n.allowedConnection(dst, remote) {
-				t.Fatal("configured DNS did not enable routed peers on the selected interface")
-			}
-			s.DisableAutoDiscovery = true
-			if n.allowedConnection(dst, remote) {
-				t.Fatal("disabled discovery kept accepting routed peers")
-			}
 			return
 		}
 	}
 	t.Skip("no IPv4 loopback interface")
+}
+
+func TestFixedInterfaceAcceptsCompatibilityPeersRoutedThroughIt(t *testing.T) {
+	target := net.IPv4(192, 0, 2, 33)
+	remote := &net.UDPAddr{IP: target, Port: 9011}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			n := &Node{}
+			n.data.State.Settings.Network = iface.Name
+			if n.allowedRemote(remote) {
+				t.Fatal("a peer routed through another interface was accepted")
+			}
+			break
+		}
+	}
+	probe, err := net.DialUDP("udp4", nil, &net.UDPAddr{IP: target, Port: 9})
+	if err != nil {
+		t.Skipf("no route to a documentation address: %v", err)
+	}
+	source := probe.LocalAddr().(*net.UDPAddr).IP
+	probe.Close()
+	for _, iface := range interfaces {
+		addrs, _ := iface.Addrs()
+		for _, a := range addrs {
+			if network, ok := a.(*net.IPNet); ok && network.IP.Equal(source) {
+				if network.Contains(target) {
+					t.Skip("the documentation address is on a local subnet")
+				}
+				n := &Node{}
+				n.data.State.Settings.Network = iface.Name
+				if !n.allowedRemote(remote) {
+					t.Fatalf("a peer routed through %s was rejected", iface.Name)
+				}
+				return
+			}
+		}
+	}
+	t.Skipf("no interface owns route source %v", source)
 }
 
 func TestDNSDiscoverySettingsAndResolver(t *testing.T) {

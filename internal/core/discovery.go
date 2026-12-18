@@ -62,16 +62,18 @@ func (n *Node) allowedRemote(remote net.Addr) bool {
 	return n.allowedConnection(nil, remote)
 }
 
+// allowedConnection keeps traffic on the selected interface. A TCP connection
+// qualifies when its local address belongs to that interface. Without a local
+// address, a peer qualifies when it is on the interface's subnet or the system
+// routes to it from one of the interface's addresses, so routed peers reached
+// through the interface's gateway remain reachable.
 func (n *Node) allowedConnection(local, remote net.Addr) bool {
 	iface := n.selectedInterface()
 	if iface == nil {
 		return true
 	}
-	n.mu.Lock()
-	routed := local != nil && n.dnsEnabledLocked()
-	n.mu.Unlock()
-	address := remote
-	if routed {
+	address, onInterface := remote, local != nil
+	if onInterface {
 		address = local
 	}
 	host, _, err := net.SplitHostPort(address.String())
@@ -81,12 +83,53 @@ func (n *Node) allowedConnection(local, remote net.Addr) bool {
 	ip := net.ParseIP(host)
 	addresses, _ := iface.Addrs()
 	for _, a := range addresses {
-		if network, ok := a.(*net.IPNet); ok && (routed && network.IP.Equal(ip) || !routed && network.Contains(ip)) {
+		if network, ok := a.(*net.IPNet); ok && (onInterface && network.IP.Equal(ip) || !onInterface && network.Contains(ip)) {
+			return true
+		}
+	}
+	if onInterface || ip == nil {
+		return false
+	}
+	source := n.routeSource(ip)
+	for _, a := range addresses {
+		if network, ok := a.(*net.IPNet); ok && source != nil && network.IP.Equal(source) {
 			return true
 		}
 	}
 	return false
 }
+
+// routeSource returns the local address the system would use to reach ip.
+// Connecting a UDP socket selects a route without sending a packet. Results
+// are cached briefly because compatibility services check every datagram.
+func (n *Node) routeSource(ip net.IP) net.IP {
+	key := ip.String()
+	now := time.Now()
+	n.mu.Lock()
+	cached, ok := n.routeSources[key]
+	n.mu.Unlock()
+	if ok && now.Before(cached.expires) {
+		return cached.source
+	}
+	var source net.IP
+	if probe, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: ip, Port: discoveryPort}); err == nil {
+		source = probe.LocalAddr().(*net.UDPAddr).IP
+		probe.Close()
+	}
+	n.mu.Lock()
+	if n.routeSources == nil || len(n.routeSources) >= 256 {
+		n.routeSources = make(map[string]routeSource)
+	}
+	n.routeSources[key] = routeSource{source: source, expires: now.Add(10 * time.Second)}
+	n.mu.Unlock()
+	return source
+}
+
+type routeSource struct {
+	source  net.IP
+	expires time.Time
+}
+
 func (n *Node) readDiscovery(c *net.UDPConn) {
 	buf := make([]byte, 8192)
 	for {

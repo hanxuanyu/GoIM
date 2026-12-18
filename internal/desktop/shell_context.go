@@ -26,6 +26,7 @@ const (
 
 type shellMenuState struct {
 	messageText bool
+	link        string
 	open        bool
 	kind        string
 	target      string

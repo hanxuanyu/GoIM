@@ -419,17 +419,10 @@ func (p *Panels) aboutLinkCard(theme ui.Theme, item aboutLinkItem) {
 }
 
 func (p *Panels) openAboutURL(canvas *gfx.Canvas, target string) {
-	canvas.AfterPaint(func() {
-		p.openAboutURLNow(target)
-	})
-}
-
-func (p *Panels) openAboutURLNow(target string) {
-	if err := app.OpenURL(target); err != nil {
-		p.localError = i18n.T("无法打开链接：") + err.Error()
-		return
-	}
 	p.localError = ""
+	openLink(canvas, target, p.post, func(err error) {
+		p.localError = i18n.T("无法打开链接：") + err.Error()
+	})
 }
 
 func panelVersionReport(state domain.State, build panelBuildInfo) string {

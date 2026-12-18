@@ -62,8 +62,9 @@ func tlsIdentity(key ed25519.PrivateKey) (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
-	template := &x509.Certificate{SerialNumber: serial, NotBefore: now.Add(-time.Hour), NotAfter: now.AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
+	// A fixed past start keeps earlier releases, which still check the validity
+	// window, from rejecting this certificate when the peer's clock is behind.
+	template := &x509.Certificate{SerialNumber: serial, NotBefore: certificateEpoch, NotAfter: time.Now().AddDate(10, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil {
 		return nil, err
@@ -77,6 +78,10 @@ func tlsIdentity(key ed25519.PrivateKey) (*tls.Config, error) {
 		return nil, err
 	}
 	return &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, ClientAuth: tls.RequireAnyClientCert, InsecureSkipVerify: true, // Peer identity is verified against its Ed25519 certificate below, not a public CA.
+		// The default hybrid post-quantum key share makes the ClientHello about
+		// 1.5 KB, so it spans two TCP segments; some routers and security
+		// gateways between subnets drop it. X25519 keeps it in one small segment.
+		CurvePreferences: []tls.CurveID{tls.X25519},
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
 			if len(raw) != 1 {
 				return errors.New("无效的设备证书链")
@@ -88,9 +93,11 @@ func tlsIdentity(key ed25519.PrivateKey) (*tls.Config, error) {
 			if _, ok := c.PublicKey.(ed25519.PublicKey); !ok {
 				return errors.New("设备必须使用 Ed25519 身份")
 			}
-			if time.Now().Before(c.NotBefore) || time.Now().After(c.NotAfter) {
-				return errors.New("设备证书已过期")
-			}
+			// Each start issues a fresh self-signed certificate and the peer is
+			// pinned by its Ed25519 key, so the validity window carries no trust.
+			// Checking it only rejects devices whose clocks disagree.
 			return c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature)
 		}}, nil
 }
+
+var certificateEpoch = time.Date(2020, time.January, 1, 0, 0, 0, 0, time.UTC)

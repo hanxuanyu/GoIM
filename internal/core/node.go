@@ -65,6 +65,7 @@ type Node struct {
 	connections              map[string]*peerConn
 	incoming                 map[*tls.Conn]struct{}
 	dialing                  map[string]bool
+	routeSources             map[string]routeSource // protected by mu
 	commands                 chan domain.Command
 	updates                  chan struct{}
 	automationPolicy         *domain.AutomationMatcher
@@ -674,17 +675,17 @@ func (n *Node) connectGoIMContext(parent context.Context, address, expected stri
 	if err != nil {
 		return err
 	}
-	ready := make(chan bool, 1)
+	ready := make(chan error, 1)
 	if !n.async(func() { n.establishWithResult(ctx, tls.Client(raw, n.tls.Clone()), true, expected, ready) }) {
 		raw.Close()
 		return context.Canceled
 	}
 	select {
-	case ok := <-ready:
-		if ok {
-			return nil
+	case err := <-ready:
+		if err != nil {
+			return fmt.Errorf("未完成 GoIM TLS 握手（%w）", err)
 		}
-		return errors.New("未完成 GoIM TLS 握手")
+		return nil
 	case <-ctx.Done():
 		_ = raw.Close()
 		return ctx.Err()

@@ -81,6 +81,13 @@ func (u *UI) drawMessageContextMenu(c *gfx.Canvas, viewport ui.Rect) {
 	if !m.Recalled {
 		rows++
 	}
+	var link string
+	if !m.Recalled {
+		link = u.shellMenu.link
+	}
+	if link != "" {
+		rows++
+	}
 	if isAttachment {
 		rows++
 	}
@@ -91,6 +98,9 @@ func (u *UI) drawMessageContextMenu(c *gfx.Canvas, viewport ui.Rect) {
 	if !m.Recalled {
 		menu.AddItem(components.ContextMenuItem{ID: u.ids.messageMenuCopy, Label: i18n.T("复制"), Icon: Copy,
 			Disabled: copyFile && !available || !copyFile && copyText == ""})
+	}
+	if link != "" {
+		menu.AddItem(components.ContextMenuItem{ID: u.ids.messageMenuCopyLink, Label: i18n.T("复制链接"), Icon: Link})
 	}
 	if isAttachment {
 		menu.AddItem(components.ContextMenuItem{ID: u.ids.messageMenuSave, Label: i18n.T("另存为…"), Icon: Download, Disabled: !available && offer.ID == ""})
@@ -110,6 +120,11 @@ func (u *UI) drawMessageContextMenu(c *gfx.Canvas, viewport ui.Rect) {
 			err = app.SetClipboardText(copyText)
 		}
 		if err != nil {
+			u.submit(domain.Command{Kind: domain.ReportError, Text: i18n.T("复制失败：") + err.Error()})
+		}
+	case c.Clicked(u.ids.messageMenuCopyLink):
+		u.closeShellMenu()
+		if err := app.SetClipboardText(link); err != nil {
 			u.submit(domain.Command{Kind: domain.ReportError, Text: i18n.T("复制失败：") + err.Error()})
 		}
 	case c.Clicked(u.ids.messageMenuSave):

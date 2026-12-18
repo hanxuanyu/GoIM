@@ -329,11 +329,9 @@ func (p *Panels) drawShareProjectRow(theme ui.Theme, columns shareColumns, entry
 			}
 			accessIcon.Children(func() { ui.Icon(icon).Size(16, 16).Color(color) })
 			if openable && accessIcon.Clicked() {
-				canvas.AfterPaint(func() {
-					if err := app.OpenURL(link); err != nil {
-						p.setShareToast("无法打开链接", err.Error(), components.ToastError)
-						canvas.RequestFrame()
-					}
+				openLink(canvas, link, p.post, func(err error) {
+					p.setShareToast("无法打开链接", err.Error(), components.ToastError)
+					canvas.RequestFrame()
 				})
 			}
 			ui.Text(entry.access).FontSize(textSize(13)).MinWidth(0).Ellipsis()
