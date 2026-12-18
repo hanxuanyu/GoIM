@@ -81,6 +81,7 @@ func (p *Panels) drawAIWorkspace(theme ui.Theme, state domain.State) {
 			})
 		})
 	})
+	p.drawAIDialogs(theme, state)
 }
 
 func (p *Panels) drawAIOverview(theme ui.Theme, state domain.State) {
@@ -172,7 +173,7 @@ func (p *Panels) drawAIApprovals(theme ui.Theme, state domain.State) {
 func (p *Panels) drawAITasks(theme ui.Theme, state domain.State) {
 	a := &p.ai
 	ui.Row().FillWidth().Items(ui.Center).Gap(12).Children(func() {
-		ui.Paragraph(i18n.T("仅保存状态和工具调用次数，不记录消息正文。失败和中断的工具操作不会自动重试。"), 3).Muted().Grow(1)
+		ui.Paragraph(i18n.T("详情会在本地保存聊天与工具内容。清除记录会一并删除。失败的工具操作不会自动重试。"), 3).Muted().Grow(1)
 		if namedButton(p.aiID("clear-records"), i18n.T("清除任务记录")).Small().Outline().Disabled(a.state.Busy).Clicked() {
 			a.service.SubmitAI(domain.AICommand{Kind: "clear_records"})
 		}
@@ -185,6 +186,15 @@ func (p *Panels) drawAITasks(theme ui.Theme, state domain.State) {
 		ui.Key(task.ID)
 		ui.Column().FillWidth().Pad(16).Gap(8).Radius(radiusCard).Border(1, theme.Border).Children(func() {
 			ui.Paragraph(line, 3)
+			if namedButton(p.aiID("task-details-"+task.ID), i18n.T("执行详情")).Small().Outline().Clicked() {
+				ui.After(func() {
+					a.closeModal()
+					a.modal = "task-detail"
+					a.detailID = task.ID
+					a.detailSelected = 0
+					a.service.SubmitAI(domain.AICommand{Kind: "task_detail", ID: task.ID})
+				})
+			}
 			if task.Status == "running" || task.Status == "waiting" || task.Status == "sending" {
 				if ui.Button(i18n.T("取消任务")).Small().Outline().Clicked() {
 					a.service.SubmitAI(domain.AICommand{Kind: "cancel", ID: task.ID})

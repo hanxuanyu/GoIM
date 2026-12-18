@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,7 +86,7 @@ func TestAISettingsHeadlessLayoutAndApprovals(t *testing.T) {
 					shell, session := openShellQA(t, state, width, 960)
 					service := &aiPanelBackend{updates: make(chan struct{}, 1), state: domain.AIState{Config: domain.DefaultAIConfig(), ConfigVersion: 1}}
 					cfg := &service.state.Config
-					cfg.Providers = []domain.AIProvider{{ID: "primary", Kind: "deepseek", Name: "DeepSeek", Endpoint: "https://api.deepseek.com/v1", Model: "deepseek-chat"}, {ID: "secondary", Kind: "openai", Name: "OpenAI", Endpoint: "https://api.openai.com/v1", Model: "gpt-5-mini"}}
+					cfg.Providers = []domain.AIProvider{{ID: "primary", Kind: "deepseek", Name: "DeepSeek", Endpoint: "http://192.0.2.10/v1", Model: "deepseek-chat"}, {ID: "secondary", Kind: "openai", Name: "OpenAI", Endpoint: "https://api.openai.com/v1", Model: "gpt-5-mini"}}
 					cfg.DefaultProviderID = "primary"
 					cfg.Enabled = true
 					cfg.PeerIDs = []string{state.Conversations[1].PeerID}
@@ -148,6 +149,9 @@ func TestAISettingsHeadlessLayoutAndApprovals(t *testing.T) {
 					shot("provider")
 					if err := session.Expect("text", "deepseek-reasoner"); err != nil {
 						t.Fatal(err)
+					}
+					if err := session.Expect("text", i18n.T("HTTP 会明文传输 API Key 与消息内容。仅在可信网络使用。")); err != nil {
+						t.Fatal("remote HTTP warning was not shown", err)
 					}
 					shot("provider")
 					if err := session.Expect("layout", "clean"); err != nil {
@@ -312,18 +316,30 @@ func TestAIProviderModelDiscoveryAndDefaultSelection(t *testing.T) {
 func TestAIContactPickerAndVisualMCPPermissions(t *testing.T) {
 	state := panelTestDefaultState(t)
 	state.Peers = []domain.Peer{{ID: "contact", Name: t.Name()}}
+	state.Groups = append(state.Groups, domain.Group{ID: "test-group", Name: "AI 群聊", Members: []string{state.Self.ID, "contact"}})
+	state.Conversations = append(state.Conversations, domain.Conversation{ID: "group:test-group", Kind: "group", GroupID: "test-group", Title: "AI 群聊"})
 	h := panelTestNewHarnessBounds(t, panelModuleSettings, state, ui.Rect{Width: 1440, Height: 1200})
-	service := &aiPanelBackend{state: domain.AIState{Config: domain.DefaultAIConfig(), ConfigVersion: 1}}
+	config := domain.DefaultAIConfig()
+	config.Trigger = domain.AITrigger{Mode: "contains", Values: []string{"机器人"}}
+	service := &aiPanelBackend{state: domain.AIState{Config: config, ConfigVersion: 1}}
 	h.panels.ai.service = service
 	h.panels.OnWake(state)
 	h.click(h.panels.ids.settingsCategories.At(int(panelSettingsAI)))
 	h.clickLabelRole(aiTabLabel("reply"), gfx.RoleTab)
 	h.click(h.panels.aiID("choose-contacts"))
 	h.clickLabelRole(t.Name(), gfx.RoleCheckbox)
+	h.clickLabelRole("AI 群聊 （群聊）", gfx.RoleCheckbox)
 	h.click(h.panels.aiID("confirm-contacts"))
+	h.click(h.panels.aiID("direct-without-trigger"))
 	h.click(h.panels.aiID("save-reply"))
 	if len(service.commands) != 1 || len(service.commands[0].Config.PeerIDs) != 1 || service.commands[0].Config.PeerIDs[0] != "contact" {
 		t.Fatal("contact without conversation not included")
+	}
+	if !slices.Contains(service.commands[0].Config.ConversationIDs, "group:test-group") {
+		t.Fatal("selected group not included")
+	}
+	if !service.commands[0].Config.DirectWithoutTrigger {
+		t.Fatal("direct chat trigger override not saved")
 	}
 	h.clickLabelRole(aiTabLabel("mcp"), gfx.RoleTab)
 	h.click(h.panels.aiID("add-server"))

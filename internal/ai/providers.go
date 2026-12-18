@@ -295,7 +295,7 @@ func (s *Service) discover(c domain.AICommand) {
 			s.rejectDiscovery(c, "模型凭据无效")
 			return
 		}
-		if validateURL(c.Provider.Endpoint) != nil {
+		if validateModelURL(c.Provider.Endpoint) != nil {
 			s.rejectDiscovery(c, "模型地址无效")
 			return
 		}

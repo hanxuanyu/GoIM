@@ -101,10 +101,12 @@ func (p *Panels) aiDialogError(theme ui.Theme) {
 }
 func (p *Panels) drawAIDialogs(theme ui.Theme, state domain.State) {
 	switch p.ai.modal {
+	case "task-detail":
+		p.drawAITaskDetailDialog(theme)
 	case "provider":
 		p.drawAIProviderDialog(theme)
 	case "contacts":
-		p.drawAIContactDialog(theme)
+		p.drawAIContactDialog(theme, state)
 	case "server":
 		if p.ai.serverImport {
 			p.drawAIMCPImportDialog(theme)
@@ -145,6 +147,9 @@ func (p *Panels) drawAIProviderDialog(theme ui.Theme) {
 				}
 				p.aiDialogField("provider-name", "显示名称", &a.name, "")
 				p.aiDialogField("endpoint", "模型服务地址", &a.endpoint, "https://api.example.com/v1")
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.endpoint.Text())), "http://") {
+					ui.Paragraph(i18n.T("HTTP 会明文传输 API Key 与消息内容。仅在可信网络使用。"), 2).Color(theme.Danger)
+				}
 				p.aiDialogField("key", "模型 API Key", &a.key, i18n.T("留空保留已保存的凭据"))
 				p.aiDialogField("key-env", "凭据环境变量", &a.keyEnv, "OPENAI_API_KEY")
 				ui.Checkbox(&a.clearKey, i18n.T("清除凭据"))
@@ -230,15 +235,22 @@ func (p *Panels) openAIContacts(state domain.State) {
 		}
 		a.contactChoices = append(a.contactChoices, aiContactChoice{id: peer.ID, title: title, selected: selected})
 	}
+	for _, c := range state.Conversations {
+		group := state.Group(c.GroupID)
+		if c.Kind != "group" || c.Hidden || group.ID == "" || group.Left || group.Dissolved || !slices.Contains(group.Members, state.Self.ID) || len(group.Members) < 2 {
+			continue
+		}
+		a.contactChoices = append(a.contactChoices, aiContactChoice{id: c.ID, title: c.Title, group: true, selected: slices.Contains(a.draft.ConversationIDs, c.ID)})
+	}
 	slices.SortFunc(a.contactChoices, func(l, r aiContactChoice) int { return strings.Compare(l.title, r.title) })
 }
-func (p *Panels) drawAIContactDialog(theme ui.Theme) {
+func (p *Panels) drawAIContactDialog(theme ui.Theme, state domain.State) {
 	a := &p.ai
-	dialog := p.aiDialog("选择自动回复联系人", "包含尚未建立会话的联系人。确认后还需要保存自动回复设置。", "contact-search")
+	dialog := p.aiDialog("选择自动回复联系人或群聊", "包含尚未建立会话的联系人和可发送的群聊。确认后还需要保存自动回复设置。", "contact-search")
 	var cancel, save bool
 	dialog.Body(func() {
 		ui.Column().FillWidth().Gap(12).Children(func() {
-			ui.TextField(&a.contactQuery, i18n.T("搜索联系人"), i18n.T("按联系人名称搜索"), ui.WithID(p.aiID("contact-search"))).FillWidth()
+			ui.TextField(&a.contactQuery, i18n.T("搜索联系人或群聊"), i18n.T("按名称搜索"), ui.WithID(p.aiID("contact-search"))).FillWidth()
 			ui.Scroll().FillWidth().Height(290).Scrollbars().Children(func() {
 				ui.Column().FillWidth().Gap(4).Children(func() {
 					visible := 0
@@ -249,10 +261,14 @@ func (p *Panels) drawAIContactDialog(theme ui.Theme) {
 						}
 						visible++
 						ui.Key(v.id)
-						ui.Row().FillWidth().PadY(6).Children(func() { ui.Checkbox(&v.selected, v.title) })
+						label := v.title
+						if v.group {
+							label += " " + i18n.T("（群聊）")
+						}
+						ui.Row().FillWidth().PadY(6).Children(func() { ui.Checkbox(&v.selected, label) })
 					}
 					if visible == 0 {
-						ui.Text(i18n.T("没有匹配的联系人")).Muted()
+						ui.Text(i18n.T("没有匹配的联系人或群聊")).Muted()
 					}
 				})
 			})
@@ -262,7 +278,7 @@ func (p *Panels) drawAIContactDialog(theme ui.Theme) {
 					count++
 				}
 			}
-			ui.Text(fmt.Sprintf(i18n.T("已选择 %d 个联系人"), count)).Muted()
+			ui.Text(fmt.Sprintf(i18n.T("已选择 %d 个联系人或群聊"), count)).Muted()
 		})
 	})
 	dialog.Footer(func() {
@@ -272,11 +288,25 @@ func (p *Panels) drawAIContactDialog(theme ui.Theme) {
 	if cancel || dialog.Dismissed() {
 		a.closeModal()
 	} else if save {
-		a.draft.PeerIDs = nil
-		a.draft.ConversationIDs = nil
+		for _, v := range a.contactChoices {
+			if v.group {
+				a.draft.ConversationIDs = slices.DeleteFunc(a.draft.ConversationIDs, func(id string) bool { return id == v.id })
+			} else {
+				a.draft.PeerIDs = slices.DeleteFunc(a.draft.PeerIDs, func(id string) bool { return id == v.id })
+				for _, c := range state.Conversations {
+					if c.PeerID == v.id {
+						a.draft.ConversationIDs = slices.DeleteFunc(a.draft.ConversationIDs, func(id string) bool { return id == c.ID })
+					}
+				}
+			}
+		}
 		for _, v := range a.contactChoices {
 			if v.selected {
-				a.draft.PeerIDs = append(a.draft.PeerIDs, v.id)
+				if v.group {
+					a.draft.ConversationIDs = append(a.draft.ConversationIDs, v.id)
+				} else {
+					a.draft.PeerIDs = append(a.draft.PeerIDs, v.id)
+				}
 			}
 		}
 		a.closeModal()

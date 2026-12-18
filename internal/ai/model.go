@@ -41,6 +41,7 @@ type modelMessage struct {
 }
 
 type modelRequest struct {
+	ToolChoice          string           `json:"tool_choice,omitempty"`
 	Model               string           `json:"model"`
 	Messages            []modelMessage   `json:"messages"`
 	Tools               []toolDefinition `json:"tools,omitempty"`
@@ -109,7 +110,7 @@ func complete(ctx context.Context, client *http.Client, endpoint, key string, re
 	if c.FinishReason != "stop" && c.FinishReason != "tool_calls" {
 		return empty, errors.New("模型未完整生成回复")
 	}
-	if len(c.Message.ToolCalls) > 8 || len(c.Message.Content) > 64<<10 || len(c.Message.ReasoningContent) > 128<<10 {
+	if len(c.Message.ToolCalls) > 64 || len(c.Message.Content) > 64<<10 || len(c.Message.ReasoningContent) > 128<<10 {
 		return empty, errors.New("模型输出超出限制")
 	}
 	c.Message.Role = "assistant"

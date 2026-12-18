@@ -125,6 +125,118 @@ func modelReply(w http.ResponseWriter, content string, calls []toolCall) {
 	})
 }
 
+func setupAIGroup(t *testing.T, p *pair) string {
+	t.Helper()
+	member, err := core.New(core.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", DisableDiscovery: true, DisableCompatibility: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = member.Close() })
+	p.sender.Connect(member.Address())
+	await(t, "third member connection", func() bool { return p.sender.Snapshot().Peer(member.Snapshot().Self.ID).Online })
+	command(t, p.sender, domain.Command{Kind: domain.CreateGroup, Name: "AI group", IDs: []string{p.receiver.Snapshot().Self.ID, member.Snapshot().Self.ID}})
+	await(t, "group invitation", func() bool { return len(p.receiver.Snapshot().Invitations) > 0 })
+	invitation := p.receiver.Snapshot().Invitations[0]
+	command(t, p.receiver, domain.Command{Kind: domain.AcceptInvite, InvitationID: invitation.ID})
+	await(t, "third member invitation", func() bool { return len(member.Snapshot().Invitations) > 0 })
+	command(t, member, domain.Command{Kind: domain.AcceptInvite, InvitationID: member.Snapshot().Invitations[0].ID})
+	await(t, "group membership", func() bool {
+		return len(p.sender.Snapshot().Group(invitation.GroupID).Members) == 3 && len(p.receiver.Snapshot().Group(invitation.GroupID).Members) == 3
+	})
+	return "group:" + invitation.GroupID
+}
+
+func TestRealTLSGroupAutomaticReply(t *testing.T) {
+	answer := unique()
+	requests := make(chan modelRequest, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request modelRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			return
+		}
+		requests <- request
+		modelReply(w, answer, nil)
+	}))
+	defer server.Close()
+	p := setupPair(t, server.URL)
+	groupConversation := setupAIGroup(t, p)
+	p.config.ConversationIDs = []string{groupConversation}
+	p.config.Trigger = domain.AITrigger{Mode: "prefix", Values: []string{"/ai"}}
+	p.configure(t)
+	incoming := "/ai " + unique()
+	command(t, p.sender, domain.Command{Kind: domain.SendText, ConversationID: groupConversation, Text: incoming})
+	await(t, "group AI reply delivered", func() bool {
+		for _, message := range p.sender.Snapshot().Messages {
+			if message.ConversationID == groupConversation && message.Text == answer && message.SenderID == p.receiver.Snapshot().Self.ID {
+				return true
+			}
+		}
+		return false
+	})
+	select {
+	case request := <-requests:
+		last := request.Messages[len(request.Messages)-1]
+		if last.Content != "["+p.sender.Snapshot().Self.ID+"] "+incoming {
+			t.Fatalf("group sender missing from model context: %q", last.Content)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("model request missing")
+	}
+	for _, message := range p.receiver.Snapshot().Messages {
+		if message.ConversationID == groupConversation && message.Text == incoming {
+			if view := p.receiver.AutomationContext(groupConversation, message.ID, 10); !view.Valid || view.Trusted {
+				t.Fatal("group context invalid or grants unattended tool authority", view)
+			}
+			return
+		}
+	}
+	t.Fatal("group trigger missing")
+}
+
+func TestDirectWithoutTriggerAndGroupKeyword(t *testing.T) {
+	answer := unique()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		modelReply(w, answer, nil)
+	}))
+	defer server.Close()
+	p := setupPair(t, server.URL)
+	group := setupAIGroup(t, p)
+	p.config.ConversationIDs = []string{p.conversation, group}
+	p.config.DirectWithoutTrigger = true
+	p.config.Trigger = domain.AITrigger{Mode: "contains", Values: []string{"机器人"}}
+	p.configure(t)
+	command(t, p.sender, domain.Command{Kind: domain.SendText, ConversationID: p.conversation, Text: "普通私聊"})
+	await(t, "direct reply without keyword", func() bool { return calls.Load() == 1 && !p.service.AISnapshot().Busy })
+	command(t, p.sender, domain.Command{Kind: domain.SendText, ConversationID: group, Text: "普通群消息"})
+	await(t, "nonmatching group message received", func() bool {
+		for _, message := range p.receiver.Snapshot().Messages {
+			if message.ConversationID == group && message.Text == "普通群消息" {
+				return true
+			}
+		}
+		return false
+	})
+	time.Sleep(300 * time.Millisecond)
+	if calls.Load() != 1 {
+		t.Fatal("group message without keyword triggered model")
+	}
+	command(t, p.sender, domain.Command{Kind: domain.SendText, ConversationID: group, Text: "机器人 请回复"})
+	await(t, "group keyword reply", func() bool {
+		for _, message := range p.sender.Snapshot().Messages {
+			if message.ConversationID == group && message.Text == answer {
+				return true
+			}
+		}
+		return false
+	})
+	if calls.Load() != 2 {
+		t.Fatalf("unexpected model calls: %d", calls.Load())
+	}
+}
+
 func TestRealTLSAutomaticReplyAndRestartBaseline(t *testing.T) {
 	answer, incoming, secret := unique(), unique(), unique()
 	var modelCalls atomic.Int32
@@ -357,6 +469,59 @@ func TestMCPExplicitAutoApproval(t *testing.T) {
 	}
 }
 
+func TestMCPGroupApproval(t *testing.T) {
+	for _, automatic := range []bool{false, true} {
+		t.Run(fmt.Sprintf("automatic=%t", automatic), func(t *testing.T) {
+			lab := newToolLab(t)
+			p := setupPair(t, lab.server.URL)
+			conversation := setupAIGroup(t, p)
+			server := domain.AIMCPServer{Name: "analysis", URL: lab.server.URL + "/mcp", AllowedTools: []string{lab.toolName}}
+			if automatic {
+				server.AutoApprove = []string{lab.toolName}
+			}
+			p.config.ConversationIDs = []string{conversation}
+			p.config.Servers = []domain.AIMCPServer{server}
+			p.configure(t)
+			command(t, p.sender, domain.Command{Kind: domain.SendText, ConversationID: conversation, Text: unique()})
+			if !automatic {
+				await(t, "group tool approval", func() bool { return len(p.service.AISnapshot().Approvals) == 1 })
+				if lab.toolCalls.Load() != 0 {
+					t.Fatal("tool executed without approval")
+				}
+				p.service.SubmitAI(domain.AICommand{Kind: "approve", ID: p.service.AISnapshot().Approvals[0].ID})
+			}
+			await(t, "group tool reply", func() bool {
+				for _, message := range p.sender.Snapshot().Messages {
+					if message.ConversationID == conversation && message.Text == lab.result {
+						return true
+					}
+				}
+				return false
+			})
+			if lab.toolCalls.Load() != 1 || len(p.service.AISnapshot().Approvals) != 0 {
+				t.Fatal("tool execution or approval state incorrect")
+			}
+			if automatic {
+				await(t, "task details saved", func() bool { return !p.service.AISnapshot().Busy })
+				task := p.service.AISnapshot().Tasks[0]
+				detail, err := loadTaskDetail(p.service.dir, task.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				found := false
+				for _, event := range detail.Events {
+					if event.Kind == "approval" && event.Content == "根据工具配置自动允许" {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatal("automatic approval missing from task details")
+				}
+			}
+		})
+	}
+}
+
 func TestDisabledPrefixAndConversationScope(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); modelReply(w, unique(), nil) }))
@@ -499,11 +664,24 @@ func TestConfigurationValidation(t *testing.T) {
 	if err := ValidateConfig(c); err != nil {
 		t.Fatal(err)
 	}
-	for _, address := range []string{"http://192.0.2.1", "https://name:password@example.invalid", "file:///tmp/ai", "https://example.invalid?token=x", "https://example.invalid#part"} {
+	for _, address := range []string{"https://name:password@example.invalid", "file:///tmp/ai", "https://example.invalid?token=x", "https://example.invalid#part"} {
 		c.Endpoint = address
 		if ValidateConfig(c) == nil {
 			t.Fatal("unsafe address accepted", address)
 		}
+	}
+	c = domain.DefaultAIConfig()
+	c.Endpoint = "http://192.0.2.1/v1"
+	if err := ValidateConfig(c); err != nil {
+		t.Fatalf("remote HTTP model provider should be accepted: %v", err)
+	}
+	c.Providers = []domain.AIProvider{{ID: "remote", Name: "Remote HTTP", Endpoint: "http://192.0.2.1/v1"}}
+	c.DefaultProviderID = "remote"
+	if err := ValidateConfig(c); err != nil {
+		t.Fatalf("remote HTTP provider entry should be accepted: %v", err)
+	}
+	if validateURL("http://mcp.example.invalid/mcp") == nil {
+		t.Fatal("remote HTTP MCP endpoint should retain its transport restriction")
 	}
 	c = domain.DefaultAIConfig()
 	c.Enabled = true
@@ -540,12 +718,16 @@ func TestMCPToolLimitStopsBeforeSecondExecution(t *testing.T) {
 	var toolCalls atomic.Int32
 	lab := newToolLab(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Always ask again, including after receiving a tool result.
+		// Summarize when the execution budget is exhausted.
 		var request modelRequest
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			t.Error(err)
 		}
 		toolCalls.Add(1)
+		if request.ToolChoice == "none" {
+			modelReply(w, "已根据已有结果总结", nil)
+			return
+		}
 		call := toolCall{ID: unique(), Type: "function"}
 		call.Function.Name, call.Function.Arguments = request.Tools[0].Function.Name, `{"count":2}`
 		modelReply(w, "", []toolCall{call})
@@ -556,12 +738,12 @@ func TestMCPToolLimitStopsBeforeSecondExecution(t *testing.T) {
 	p.config.Servers = []domain.AIMCPServer{{Name: "analysis", URL: lab.server.URL + "/mcp", AllowedTools: []string{lab.toolName}, AutoApprove: []string{lab.toolName}}}
 	p.configure(t)
 	command(t, p.sender, domain.Command{Kind: domain.SendText, ConversationID: p.conversation, Text: unique()})
-	await(t, "tool limit failure", func() bool {
+	await(t, "tool limit summary", func() bool {
 		s := p.service.AISnapshot()
-		return len(s.Tasks) == 1 && s.Tasks[0].Status == "failed" && !s.Busy
+		return len(s.Tasks) == 1 && s.Tasks[0].Status == "submitted" && !s.Busy
 	})
-	if toolCalls.Load() != 2 || lab.toolCalls.Load() != 1 || len(p.receiver.Snapshot().Messages) != 1 {
-		t.Fatal("tool limit executed excess operation or sent partial response")
+	if toolCalls.Load() != 2 || lab.toolCalls.Load() != 1 || len(p.receiver.Snapshot().Messages) != 2 {
+		t.Fatal("tool limit executed excess operation or failed to summarize")
 	}
 }
 

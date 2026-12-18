@@ -40,6 +40,9 @@ func TestAutomationSubscribersAndTextProjection(t *testing.T) {
 			t.Fatal("subscriber lost notification")
 		}
 	}
+	eventually(t, "second incoming automation message", func() bool {
+		return len(b.ReadAutomation(0).Messages) == 2
+	})
 	batch := b.ReadAutomation(0)
 	if len(batch.Messages) != 2 || batch.Cursor != 2 || batch.More {
 		t.Fatalf("batch = %+v", batch)
@@ -64,6 +67,50 @@ func TestAutomationSubscribersAndTextProjection(t *testing.T) {
 	case <-second:
 	case <-time.After(time.Second):
 		t.Fatal("unsubscribe affected another reader")
+	}
+}
+
+func TestGroupAutomationOwnershipAndMembership(t *testing.T) {
+	a, b, c := testNode(t, "group sender"), testNode(t, "group assistant"), testNode(t, "group member")
+	groupID := createTestGroup(t, a, b, c)
+	conversation := "group:" + groupID
+	if err := b.SetAutomationPolicy(domain.AutomationPolicy{Enabled: true, ConversationIDs: []string{conversation}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.sendText(conversation, "group question"); err != nil {
+		t.Fatal(err)
+	}
+	var trigger string
+	eventually(t, "group trigger", func() bool {
+		for _, message := range b.ReadAutomation(0).Messages {
+			if message.ConversationID == conversation && message.Text == "group question" {
+				trigger = message.ID
+				return true
+			}
+		}
+		return false
+	})
+	view := b.AutomationContext(conversation, trigger, 10)
+	if !view.Valid || view.Kind != "group" || view.Trusted {
+		t.Fatalf("group context = %+v", view)
+	}
+	if err := b.execute(domain.Command{Kind: domain.SendText, ConversationID: conversation, Text: "manual"}); err == nil {
+		t.Fatal("managed group accepted manual send")
+	}
+	if err := b.change(func(state *domain.State) {
+		for i := range state.Groups {
+			if state.Groups[i].ID == groupID {
+				state.Groups[i].Left = true
+			}
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if b.AutomationContext(conversation, trigger, 10).Valid {
+		t.Fatal("left group remains eligible")
+	}
+	if err := b.execute(domain.Command{Kind: domain.SendAutomaticReply, AutomaticReply: &domain.AutomaticReply{RequestID: t.Name(), ConversationID: conversation, TriggerID: trigger, Text: "reply"}}); err == nil {
+		t.Fatal("reply accepted after leaving group")
 	}
 }
 

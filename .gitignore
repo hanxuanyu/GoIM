@@ -4,6 +4,8 @@
 /go.work
 /go.work.sum
 /artifacts/
+.DS_Store
+/.idea/
 *.log
 *.exe
 /docs/design/

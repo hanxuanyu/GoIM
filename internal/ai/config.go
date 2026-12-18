@@ -37,6 +37,20 @@ func validateURL(raw string) error {
 	return errors.New("远程服务须使用 HTTPS，本机回环地址可使用 HTTP")
 }
 
+// Model providers may use HTTP for compatibility with remote services that do
+// not offer TLS. Keep the same URL restrictions and never allow credentials,
+// query strings, or fragments in the configured base address.
+func validateModelURL(raw string) error {
+	if len(raw) > 2048 {
+		return errors.New("模型服务地址过长")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("模型服务地址须为不含凭据、查询参数或片段的 HTTP 或 HTTPS 地址")
+	}
+	return nil
+}
+
 func ValidateConfig(c domain.AIConfig) error {
 	if len(c.Providers) > 20 {
 		return errors.New("最多添加 20 个提供商")
@@ -47,7 +61,7 @@ func ValidateConfig(c domain.AIConfig) error {
 			return errors.New("提供商标识、名称或模型无效")
 		}
 		ids[p.ID] = true
-		if err := validateURL(p.Endpoint); err != nil {
+		if err := validateModelURL(p.Endpoint); err != nil {
 			return err
 		}
 		if p.KeyEnv != "" && !envName.MatchString(p.KeyEnv) {
@@ -63,12 +77,15 @@ func ValidateConfig(c domain.AIConfig) error {
 	if _, err := domain.CompileAITrigger(c.Trigger, c.Prefix); err != nil {
 		return err
 	}
+	if c.DirectWithoutTrigger && (c.Trigger.Mode == "all" || c.Trigger.Mode == "" && c.Prefix == "") {
+		return errors.New("私聊无需触发词时，请为群聊设置触发规则")
+	}
 	if len(c.PeerIDs) > 1000 || len(c.PausedConversationIDs) > 1000 {
 		return errors.New("联系人或手动接管列表过长")
 	}
 	c = c.EffectiveModel()
 
-	if err := validateURL(c.Endpoint); err != nil {
+	if err := validateModelURL(c.Endpoint); err != nil {
 		return err
 	}
 	if c.Enabled && (strings.TrimSpace(c.Model) == "" || len(c.ConversationIDs) == 0 && len(c.PeerIDs) == 0 && c.TitlePattern == "") {
@@ -80,7 +97,7 @@ func ValidateConfig(c domain.AIConfig) error {
 	if c.KeyEnv != "" && !envName.MatchString(c.KeyEnv) {
 		return errors.New("模型凭据环境变量名称无效")
 	}
-	if c.ContextMessages < 1 || c.ContextMessages > 40 || c.TimeoutSeconds < 5 || c.TimeoutSeconds > 300 || c.CooldownSeconds < 1 || c.CooldownSeconds > 3600 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 8192 || c.MaxToolCalls < 0 || c.MaxToolCalls > 8 {
+	if c.ContextMessages < 1 || c.ContextMessages > 40 || c.TimeoutSeconds < 5 || c.TimeoutSeconds > domain.AIMaxTimeoutSeconds || c.CooldownSeconds < 1 || c.CooldownSeconds > 3600 || c.MaxOutputTokens < 1 || c.MaxOutputTokens > 8192 || c.MaxToolCalls < 0 || c.MaxToolCalls > domain.AIMaxToolCalls {
 		return errors.New("AI 限额超出允许范围")
 	}
 	if len(c.Servers) > 8 {
@@ -124,7 +141,7 @@ type diskState struct {
 	Tasks   []domain.AITask
 }
 
-// Records never include message bodies, model responses, tool arguments or keys.
+// Summary records exclude interaction bodies. Selected task traces are stored separately.
 func loadState(dir string) (diskState, error) {
 	d := diskState{Version: 1, Config: domain.DefaultAIConfig()}
 	data, err := os.ReadFile(filepath.Join(dir, "state.json"))
